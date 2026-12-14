@@ -17,19 +17,27 @@ estimated or extrapolated. There are no user or traffic numbers because the app 
 
 ## Milestones
 
-| Milestone                                                         | Commit                              | Verified by                                                                                           |
-| ----------------------------------------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| M0–M2 scaffold, schema, migrations, seed, auth                    | `dcb7145`                           | `prisma validate`, migration applied, seed run twice with identical output, 19 auth integration tests |
-| M3 core API                                                       | `b4dd96f`                           | 50 tests (+31)                                                                                        |
-| M5 early-warning engine                                           | `91909e3`                           | 20 unit tests, all passing on the first run                                                           |
-| M4 analytics API                                                  | `e98a111`                           | 83 tests; live `curl` checks against seeded data                                                      |
-| M6 frontend                                                       | `479a519`                           | typecheck, lint, production build, headless-browser screenshots, 8 RTL tests                          |
-| M7 hardening + CI                                                 | `6d9bf3b`                           | coverage run, format/lint/typecheck clean                                                             |
-| M8 deployment config + docs                                       | `9aa9cf8`                           | production build served by Express, browser test against it                                           |
-| Fixes: sign-out, sidebar, rate limiting                           | `bb33fb0`, `e32d053`, `902457a`     | regression tests for each (bugs 7–9 below); every commit checked out and tested on its own            |
-| Account security: activation invites, first-login password change | `feat(auth)` commit after `902457a` | 39 new server tests, 14 new web tests, browser scenarios A–C (section below)                          |
+Commit IDs are those on `main`. An earlier rewrite of the commit metadata gave every commit a new ID
+without changing any file, so the IDs in older copies of this log no longer resolve.
+
+| Milestone                                                                  | Commit                          | Verified by                                                                                           |
+| -------------------------------------------------------------------------- | ------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| M0–M2 scaffold, schema, migrations, seed, auth                             | `c3e85c6`                       | `prisma validate`, migration applied, seed run twice with identical output, 19 auth integration tests |
+| M3 core API                                                                | `7374894`                       | 50 tests (+31)                                                                                        |
+| M5 early-warning engine                                                    | `5687135`                       | 20 unit tests, all passing on the first run                                                           |
+| M4 analytics API                                                           | `7c14de7`                       | 83 tests; live `curl` checks against seeded data                                                      |
+| M6 frontend                                                                | `6cdeaf2`                       | typecheck, lint, production build, headless-browser screenshots, 8 RTL tests                          |
+| M7 hardening + CI                                                          | `2d4e65b`                       | coverage run, format/lint/typecheck clean                                                             |
+| M8 deployment config + docs                                                | `bf4af5e`                       | production build served by Express, browser test against it                                           |
+| Fixes: sign-out, sidebar, rate limiting                                    | `358e32c`, `95d5468`, `6e56a2d` | regression tests for each (bugs 7–9 below); every commit checked out and tested on its own            |
+| Account security: activation invites, first-login password change          | `9f07dde`                       | 39 new server tests, 14 new web tests, browser scenarios A–C (section below)                          |
+| Neon isolation, destructive-script guards; Render + Neon live demo         | `d9b8a74`, `7744005`            | live demo URL published in the README (2026-11-06); the deployment checks were not recorded here      |
+| Hardening: student data shape, demo mode, risk consistency, API tests, E2E | branch `hardening/audit-fixes`  | section "Hardening" below                                                                             |
 
 ## Measured results
+
+The figures in this section were measured on 2026-11-05, before the hardening work; the current ones
+are in the "Hardening" section.
 
 **Seed** (`npm run db:seed -w server`): 1 school, 9 users, 60 students, 6 courses,
 180 enrollments, 48 assessments, 1,440 grades, 3,240 attendance records. The risk engine then
@@ -159,6 +167,75 @@ Problems found while building it:
    redirect uses the same destination as its submit handler. Two web tests and three browser checks
    cover it, including returning to the previous page after an _expired_ session.
 
+## Hardening (2026-12-14)
+
+A resume-to-code audit of `main` (`7744005`) found five problems. Each was fixed on the branch
+`hardening/audit-fixes` in its own commit, with regression tests that were run against the code
+before the fix.
+
+1. **Students received teachers' private notes.** `GET /students/:id/risk` used the staff `select`
+   for every role, so a student's response contained the intervention note, the alert status and
+   the raw metrics; only the UI hid them. Students now get their own shape, built field by field
+   (`services/risk-views.ts`), and their tips come from the server. 9 tests; 3 failed before the fix.
+2. **The public demo could be broken by any visitor.** With published admin credentials, anyone could
+   change a shared password, disable an account, rename the school or delete a course with all its
+   data. Added an opt-in `DEMO_MODE` with `DEMO_PROTECTED_EMAILS`, enforced in the services
+   (`403 DEMO_RESTRICTED`) and explained in the UI. 18 integration tests (both modes), 4 environment
+   tests, 5 web tests.
+3. **Risk alerts drifted from enrollments.** A dropped student's alert kept counting on the dashboard
+   until a full recalculation deleted it, and the deletion threw away the teacher's note. New and
+   re-activated enrollments and re-activated students were not scored, inactive students still
+   counted, a due-date change did not re-score, and two concurrent recalculations could overwrite a
+   teacher's acknowledgement. Now an alert counts only while its enrollment and student are active
+   (filtered when read, everywhere), the row is kept as history, a composite foreign key ties it to
+   its enrollment (migration `20261214030000_risk_alert_enrollment_fk`), the missing triggers exist,
+   and a per-course advisory lock plus `FOR UPDATE` serialize recalculations. 17 tests; 12 failed
+   before the fix, including the lost acknowledgement. One existing test asserted the old deletion;
+   it now asserts that the alert leaves every count at once and its row is kept.
+4. **Gaps in API tests.** Four routes had no test at all and three only negative ones. 20
+   integration tests now cover them and cross-teacher and cross-school reads and writes
+   (assessments, bulk grades, grade history, enrollments, alerts, attendance, the directory). They
+   found a bug: impossible dates were rolled forward (`2026-02-30` was stored as March 2); the date
+   validator now rejects them.
+5. **No repeatable browser tests.** The earlier browser checks were one-off scripts against the dev
+   database. A Playwright suite (`e2e/`) now runs 12 tests over 9 workflows against throwaway local
+   stacks, and CI runs it as a second job.
+
+Problems found while doing it:
+
+1. **Overlapping queries on one connection.** After adding the alert → enrollment relation, the tests
+   printed pg's `client.query() when already executing` deprecation warning. Bisecting by commit and
+   then by query showed Prisma (driver adapter) issuing overlapping queries on one transaction
+   connection when a composite-key relation was selected inside a batch `$transaction` or an
+   `update`. The list now runs its two queries with `Promise.all`, the alert update reads the alert
+   back afterwards, and the evaluation queries run in sequence. A per-file rerun of the suite shows no
+   warnings.
+2. **A port held after the E2E run on Windows.** Playwright can only force-kill its web servers on
+   Windows, so the stack's own shutdown never ran, and a PostgreSQL worker outlived its postmaster
+   with port 5435 open; the next run timed out. A global teardown now stops each cluster with
+   `pg_ctl stop` before Playwright kills the servers, and a stack refuses to start on a busy port
+   with a message saying so. Every run since has left no process behind.
+3. **No student outside a teacher's scope in the seed.** The seed enrolls every student in one course
+   of each teacher, so the teacher-scope E2E test creates its own student in another teacher's course.
+
+**Measured results** (Windows 10, Node 24.14, 2026-12-14):
+
+```
+server  Test Files 14 passed (14)   Tests 194 passed (194)    28 unit, 166 integration
+web     Test Files  5 passed (5)    Tests  38 passed (38)     33 definitions; 2 parameterized (4 + 3 cases)
+e2e     9 spec files                12 passed (about 55 s)    Microsoft Edge, two local stacks
+```
+
+Server coverage (`npm run test:coverage -w server`; `src/**/*.ts` without the generated Prisma
+client and `src/server.ts`): lines 97.40% (975/1001), statements 96.00% (1105/1151), functions
+99.42% (348/350), branches 81.65% (512/627). Before: lines 92.61%, statements 90.75%, functions
+93.69%, branches 75.91%. The web app's coverage is not measured.
+
+`npm audit` lists 13 advisories (1 critical, 3 high, 9 moderate), 4 of them in production
+dependencies: `cross-spawn` 7.0.6 (critical; command injection on Windows) and `effect` 3.20.0 (high),
+both pulled in by the Prisma CLI, which `npm start` uses for `migrate deploy`. The same versions are
+on `main`; this work did not change them, and fixing them is a separate dependency upgrade.
+
 ## Environment notes
 
 - On Windows, stopping the shell that runs `npm run dev` can leave `tsx watch` and its child running,
@@ -169,7 +246,6 @@ Problems found while building it:
 
 - Email delivery for activation invites. Until it exists, production keeps `INVITE_DELIVERY=disabled`.
 - Password reset ("forgot password") and an admin reset for existing accounts.
-
-- Cloud deployment (needs Neon and Render accounts; see `docs/DEPLOYMENT.md`).
-- The first GitHub Actions run (needs the repository to be pushed).
 - Docker image (not needed for the Render deployment; can be added later).
+- The hardening branch has not been pushed, so neither CI job has run it on GitHub yet; demo mode is
+  not enabled on the live demo until the branch is deployed and the variables are set.

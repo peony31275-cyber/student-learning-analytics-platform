@@ -61,7 +61,7 @@ controller has one job: turn HTTP into a typed service call.
 - Login returns the same 401 message for an unknown email and a wrong password, and runs a dummy
   bcrypt comparison when the email does not exist, so response timing does not reveal which
   accounts exist.
-- Credential endpoints (login, registration, password change) each have their own per-IP limit on
+- Credential endpoints (login, the two activation endpoints, password change) each have their own per-IP limit on
   **failed** attempts: 20 per 15 minutes in production (`AUTH_RATE_LIMIT_MAX`,
   `AUTH_RATE_LIMIT_WINDOW_MINUTES`; local development keeps 20 but uses a 1-minute window).
   Successful sign-ins are not counted, so switching accounts never locks anyone out. A blocked
@@ -146,6 +146,39 @@ level computed across _all_ their courses, including other teachers' courses. Th
 nested `riskAlerts` and `_count` selections with the same `courseScope(user)`, and a regression
 test now covers it.
 
+**This is application-level authorization, not PostgreSQL Row-Level Security.** The database has
+no RLS policies and the app connects with one database role, so the guarantee holds only because
+every query goes through the services and composes these fragments. The integration tests check
+that from outside: other teachers' and other schools' IDs are tried against every read and write
+endpoint. RLS (a session variable per request plus policies per table) would add defense in depth
+at the cost of a connection setting per transaction; it is not implemented.
+
+**Responses are shaped per role, too.** Scoping decides _which rows_ a caller sees; the `select`
+decides _which fields_. A student may see their own risk alerts, but not the teacher's notes or
+workflow. `services/risk-views.ts` therefore has two explicit shapes: the staff view (status, note,
+acknowledgement, raw metrics, staff suggestion) and the student view (level, score, factors with a
+tip written for the student, course). The student shape is built field by field, so a column added
+to the table later does not reach students by accident. Earlier, the student response used the staff
+select and only the UI hid the note; a test now checks every student-reachable endpoint for it.
+
+### Public demo mode
+
+The live demo publishes its logins, so anyone can act as its admin. `DEMO_MODE=true` (off by
+default) makes the server refuse the few actions that would break the demo for the next visitor:
+changing the password of, signing out everywhere or disabling an account in
+`DEMO_PROTECTED_EMAILS`; editing the school profile or the early-warning settings; and deleting a
+course that is not empty or an assessment with grades. The checks live in the services
+(`services/demo.service.ts`), next to the operations they guard, and answer `403 DEMO_RESTRICTED`.
+The session tells the UI about the mode (`user.demo`), so it can disable the same buttons and say why.
+The UI rules are only a convenience; tests call the API directly in both modes.
+
+The two deletion checks are single conditional statements (`DELETE … WHERE NOT EXISTS (…)`), not a
+count followed by a delete, so a grade written between a check and the delete cannot slip through.
+
+_Q: Why not make the whole demo read-only?_ A visitor could then not try the workflows the project is
+about. Protecting what makes the demo unusable keeps grade entry, attendance and the alert workflow
+open; the cost is that ordinary data drifts, and there is deliberately no automatic reset.
+
 ## 5. Early-warning engine
 
 `domain/risk/metrics.ts` turns one student's grades and attendance in one course into metrics
@@ -165,17 +198,44 @@ so one bad quiz does not trigger an alarm. All numbers live in a Zod schema with
 override them per school (`School.riskConfig`). A corrupt stored config falls back to the
 defaults instead of crashing.
 
-**Persistence:** one `RiskAlert` row per (student, course), upserted on recalculation. It stores
-the score, level, previous level, `factors` (message, observed value, threshold, points,
-suggestion) and the raw `metrics`, so every decision can be audited later.
+**Persistence:** one `RiskAlert` row per enrollment (student, course), upserted on recalculation.
+It stores the score, level, previous level, `factors` (message, observed value, threshold, points,
+suggestion) and the raw `metrics`, so every decision can be audited later. A composite foreign key
+ties it to its enrollment (deleted with it).
 **Lifecycle:** LOW is auto-resolved; a new alert or an escalation (e.g. MEDIUM → HIGH) is
 re-opened; otherwise a teacher's ACKNOWLEDGED/RESOLVED status is kept.
-**Triggers:** after every grade or attendance write (only for the affected students), after
-config changes (whole school), or manually from the alerts page.
+**Triggers:** after grade and attendance writes (only for the affected students), assessment
+changes that move scores (max score, weight, due date, deletion), new and re-activated enrollments,
+new and re-activated students, config changes (whole school), or manually from the alerts page.
+
+**Consistency: what is guaranteed and what is best effort.**
+
+- _Guaranteed by the queries:_ an alert counts only while its enrollment is ACTIVE and its student is
+  ACTIVE (`services/risk-scope.ts`). Every list, count, chart, roster and student view applies that
+  filter when it reads, so dropping a student or deactivating them takes effect at once, even if no
+  recalculation runs. The row itself stays, with its score, status and the teacher's note, as
+  history (staff can list it with `includeInactive=true`). Earlier versions deleted the row on the
+  next recalculation and kept counting it until then.
+- _Guaranteed by the schema:_ at most one alert per enrollment (unique key), and none without one
+  (foreign key).
+- _Guaranteed by locking:_ recalculations of one course run one at a time (a transaction-scoped
+  advisory lock on the course ID), so two concurrent runs cannot interleave their reads and writes.
+  The existing alert rows are read `FOR UPDATE` in the same transaction, so a teacher who
+  acknowledges an alert during a recalculation either commits first and is seen, or waits; the
+  acknowledgement is never overwritten with a stale status. Tests reproduce both races; the
+  lost acknowledgement failed before the lock was added.
+- _Best effort:_ re-scoring after a write runs after the write has committed. If it fails, the write
+  still succeeds, the error is logged, and the stored scores catch up on the next recalculation of
+  that course (any later grade or attendance change, or **Recalculate now**). A manual
+  recalculation, and saving the settings, report a failure as a 500 instead; the settings are
+  already saved at that point. Each course is re-scored in its own transaction, so a school-wide
+  run that fails part-way leaves the courses before it updated and the rest unchanged, never a
+  half-written course. Making re-scoring part of the write's transaction, or moving it to a durable
+  job queue, would close the gap; neither is needed at this scale.
 
 **Query cost:** evaluating a course uses a fixed number of queries (enrollments, grades,
-attendance, existing alerts, then one write transaction) no matter how many students it has.
-Grouping happens in memory. This avoids an N+1 pattern of per-student queries.
+attendance, existing alerts, then the upserts) no matter how many students it has. Grouping happens
+in memory. This avoids an N+1 pattern of per-student queries.
 
 _Q: Why not machine learning?_ There is no labelled outcome data, and teachers need to be able to
 see why a student was flagged and disagree. A transparent rubric is the honest choice. The
@@ -198,6 +258,12 @@ averages, conditional counts or week bucketing. Using SQL for aggregation and th
 a deliberate split.
 
 ## 7. Frontend
+
+The SPA has **14 routed screens**: 10 feature screens behind sign-in (dashboard, students, student
+detail, courses, course detail, risk alerts, users, settings, account, and a student's own progress
+page), plus sign-in, account activation, the forced password change and a not-found page. Which
+feature screens a user can open depends on the role (`RequireRole`); the server enforces the same
+rules on the API.
 
 - **Server state lives in TanStack Query**, not in a global store. Hierarchical query keys
   (`['analytics', name, filter]`, `['students', 'detail', id]`) let a mutation invalidate exactly
@@ -226,24 +292,33 @@ a deliberate split.
 
 ## 8. Testing strategy
 
-| Level                       | Tool                                 | What                                                                        |
-| --------------------------- | ------------------------------------ | --------------------------------------------------------------------------- |
-| Unit                        | Vitest                               | risk metrics, rules, thresholds, config validation                          |
-| Integration                 | Vitest + Supertest + real PostgreSQL | every endpoint through the full middleware stack                            |
-| Component                   | React Testing Library + jsdom        | UI states, login flow, role guard                                           |
-| Smoke / E2E (manual script) | Playwright (headless Edge)           | production build: login, charts render under the CSP, attendance round trip |
+| Level       | Tool                                 | What                                                                     |
+| ----------- | ------------------------------------ | ------------------------------------------------------------------------ |
+| Unit        | Vitest                               | risk metrics, rules, thresholds, config validation                       |
+| Integration | Vitest + Supertest + real PostgreSQL | every endpoint through the full middleware stack                         |
+| Component   | React Testing Library + jsdom        | UI states, login flow, role guard                                        |
+| End-to-end  | Playwright                           | production build in a real browser: 9 workflows for all roles, demo mode |
 
 Integration tests run against **real PostgreSQL**, not mocks or SQLite, because the analytics SQL,
-unique constraints, cascades and transactions are exactly what needs verifying. Locally the
+unique constraints, cascades, transactions and locks are exactly what needs verifying. Locally the
 global setup starts a throwaway PostgreSQL and applies the real migrations; in CI it uses a
-PostgreSQL service container.
+PostgreSQL service container. Failure paths are tested by injecting errors into the risk engine
+module, and races by holding a transaction open in the test and checking `pg_locks`.
+
+The end-to-end suite (`e2e/`) builds nothing itself: it runs the production build against two
+throwaway stacks it starts (fresh embedded PostgreSQL, migrations, the deterministic seed), one in
+normal mode and one with `DEMO_MODE=true`. Every spec reads the expected numbers from the API or
+creates its own fixture, so it does not depend on what another spec changed. The stacks are always
+on localhost; no test targets the live demo or Neon.
 
 ## 9. Security checklist
 
 - [x] bcrypt password hashing, 72-byte limit, password policy
 - [x] httpOnly / Secure / SameSite=Lax cookie, pinned JWT algorithm, server-side revocation
-- [x] RBAC on every route plus row-level scoping in services; 404 for out-of-scope IDs
-- [x] Zod validation of every body, query and path parameter (UUIDs checked before DB access)
+- [x] RBAC on every route plus row scoping in the service layer (application-level, no database RLS); 404 for out-of-scope IDs
+- [x] Role-specific response shapes: students never receive staff notes, alert workflow fields or raw metrics
+- [x] Public demo mode (opt-in): shared accounts cannot be locked or disabled, school settings are read-only, data-holding courses and assessments cannot be deleted
+- [x] Zod validation of every body, query and path parameter (UUIDs checked before DB access; impossible calendar dates rejected)
 - [x] Parameterized SQL only; explicit `select` allow-lists (no `passwordHash` in any response)
 - [x] Helmet security headers (CSP, HSTS, nosniff, frame-ancestors), `x-powered-by` disabled
 - [x] Rate limiting (failed credential and activation attempts per endpoint, invites, global), 100 kB JSON body limit
