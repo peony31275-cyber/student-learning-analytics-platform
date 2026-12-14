@@ -212,6 +212,8 @@ export interface RiskAlert extends StudentRiskAlert {
   acknowledgedAt: string | null;
   note: string | null;
   student: StudentRef & { gradeLevel: number };
+  /** Not ACTIVE only for history (GET /risk-alerts?includeInactive=true). */
+  enrollment?: { status: EnrollmentStatus };
 }
 
 export type LevelCounts = Record<RiskLevel, number>;

@@ -126,3 +126,37 @@ export async function buildWorld() {
   };
 }
 export type World = Awaited<ReturnType<typeof buildWorld>>;
+
+/**
+ * Four graded quizzes (85, 80, 50, 45 out of 100, one week apart) and six class
+ * sessions with two absences for one student in one course: a HIGH-risk record.
+ */
+export async function seedStrugglingStudent(courseId: string, studentId: string) {
+  const scores = [85, 80, 50, 45];
+  const assessments = [];
+  for (let i = 0; i < scores.length; i++) {
+    const a = await prisma.assessment.create({
+      data: {
+        courseId,
+        title: `Quiz ${i}`,
+        type: 'QUIZ',
+        maxScore: 100,
+        weight: 1,
+        dueDate: new Date(Date.UTC(2026, 8, 7 + i * 7)),
+      },
+    });
+    await prisma.grade.create({ data: { assessmentId: a.id, studentId, score: scores[i]! } });
+    assessments.push(a);
+  }
+  for (let d = 0; d < 6; d++) {
+    await prisma.attendance.create({
+      data: {
+        courseId,
+        studentId,
+        date: new Date(Date.UTC(2026, 8, 7 + d * 2)),
+        status: d < 2 ? 'ABSENT' : 'PRESENT',
+      },
+    });
+  }
+  return { assessments };
+}

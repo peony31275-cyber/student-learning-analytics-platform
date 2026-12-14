@@ -34,6 +34,8 @@ export const staffAlertSelect = {
     select: { id: true, studentNumber: true, firstName: true, lastName: true, gradeLevel: true },
   },
   course: { select: { id: true, code: true, name: true } },
+  // Lets staff tell history (dropped or completed enrollment) from current alerts.
+  enrollment: { select: { status: true } },
 } satisfies Prisma.RiskAlertSelect;
 
 // ── Student view ────────────────────────────────────────────────────────────

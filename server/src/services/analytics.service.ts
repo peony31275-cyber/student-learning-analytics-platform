@@ -17,6 +17,7 @@ import { prisma } from '../lib/prisma.js';
 import type { AuthUser } from '../types/auth.js';
 import { round } from '../utils/number.js';
 import { assertStudentAccess, courseScope } from './access.service.js';
+import { currentAlert } from './risk-scope.js';
 
 export interface AnalyticsFilter {
   courseId?: string;
@@ -103,16 +104,21 @@ export async function overview(user: AuthUser, f: AnalyticsFilter) {
     prisma.assessment.count({ where: { courseId: { in: ids } } }),
     prisma.riskAlert.groupBy({
       by: ['level'],
-      where: { courseId: { in: ids } },
+      where: { courseId: { in: ids }, ...currentAlert },
       _count: { _all: true },
     }),
     prisma.riskAlert.findMany({
-      where: { courseId: { in: ids }, level: { in: ['MEDIUM', 'HIGH'] } },
+      where: { courseId: { in: ids }, level: { in: ['MEDIUM', 'HIGH'] }, ...currentAlert },
       distinct: ['studentId'],
       select: { studentId: true },
     }),
     prisma.riskAlert.count({
-      where: { courseId: { in: ids }, status: 'OPEN', level: { in: ['MEDIUM', 'HIGH'] } },
+      where: {
+        courseId: { in: ids },
+        status: 'OPEN',
+        level: { in: ['MEDIUM', 'HIGH'] },
+        ...currentAlert,
+      },
     }),
   ]);
 
@@ -199,7 +205,7 @@ export async function courseComparison(user: AuthUser, f: AnalyticsFilter) {
     }),
     prisma.riskAlert.groupBy({
       by: ['courseId', 'level'],
-      where: { courseId: { in: ids } },
+      where: { courseId: { in: ids }, ...currentAlert },
       _count: { _all: true },
     }),
   ]);
@@ -285,11 +291,11 @@ export async function riskDistribution(user: AuthUser, f: AnalyticsFilter) {
   const [grouped, flagged] = await Promise.all([
     prisma.riskAlert.groupBy({
       by: ['courseId', 'level'],
-      where: { courseId: { in: ids } },
+      where: { courseId: { in: ids }, ...currentAlert },
       _count: { _all: true },
     }),
     prisma.riskAlert.findMany({
-      where: { courseId: { in: ids }, level: { in: ['MEDIUM', 'HIGH'] } },
+      where: { courseId: { in: ids }, level: { in: ['MEDIUM', 'HIGH'] }, ...currentAlert },
       select: { factors: true },
     }),
   ]);
@@ -334,7 +340,7 @@ export async function studentProgress(user: AuthUser, studentId: string) {
   const [evaluations, alerts, timeline, attendanceWeekly] = await Promise.all([
     Promise.all(courseIds.map((id) => evaluateCourse(id, config, [studentId]))),
     prisma.riskAlert.findMany({
-      where: { studentId, courseId: { in: courseIds } },
+      where: { studentId, courseId: { in: courseIds }, ...currentAlert },
       select: { courseId: true, level: true, score: true },
     }),
     // Student's score on each assessment next to the class average for the same assessment.

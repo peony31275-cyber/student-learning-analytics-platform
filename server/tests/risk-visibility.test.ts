@@ -16,37 +16,10 @@ import {
   enroll,
   loginAs,
   resetDb,
+  seedStrugglingStudent,
 } from './helpers/factories.js';
 
 const PRIVATE_NOTE = 'PRIVATE-NOTE: family situation discussed with counselor';
-
-/** Four graded quizzes and six sessions in one course: the student ends up HIGH risk. */
-async function seedStrugglingStudent(courseId: string, studentId: string) {
-  const scores = [85, 80, 50, 45];
-  for (let i = 0; i < scores.length; i++) {
-    const a = await prisma.assessment.create({
-      data: {
-        courseId,
-        title: `Quiz ${i}`,
-        type: 'QUIZ',
-        maxScore: 100,
-        weight: 1,
-        dueDate: new Date(Date.UTC(2026, 8, 7 + i * 7)),
-      },
-    });
-    await prisma.grade.create({ data: { assessmentId: a.id, studentId, score: scores[i]! } });
-  }
-  for (let d = 0; d < 6; d++) {
-    await prisma.attendance.create({
-      data: {
-        courseId,
-        studentId,
-        date: new Date(Date.UTC(2026, 8, 7 + d * 2)),
-        status: d < 2 ? 'ABSENT' : 'PRESENT',
-      },
-    });
-  }
-}
 
 describe('Risk alert visibility', () => {
   let w: World;

@@ -2,10 +2,10 @@
  * Early-warning orchestration: load data in bulk, run the pure engine,
  * persist one RiskAlert per enrollment.
  *
- * Query cost per course is constant (school config, enrollments, grades,
- * attendance, existing alerts, then one write transaction) no matter how many
- * students are enrolled, which avoids the N+1 pattern of evaluating students
- * one at a time.
+ * Reads per course are constant (enrollments, grades, attendance and the
+ * existing alerts, each loaded in one query) no matter how many students are
+ * enrolled, which avoids the N+1 pattern of evaluating students one at a time.
+ * Each course is re-scored in one transaction (see recalculateCourse).
  */
 import { type RiskConfig, resolveRiskConfig, riskConfigSchema } from '../domain/risk/config.js';
 import { type RiskEvaluation, evaluateRisk } from '../domain/risk/engine.js';
@@ -18,13 +18,14 @@ import {
 import type { AlertStatus, RiskLevel } from '../generated/prisma/enums.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { logger } from '../lib/logger.js';
-import { prisma } from '../lib/prisma.js';
+import { type Db, prisma } from '../lib/prisma.js';
 import type { AuthUser } from '../types/auth.js';
 import { notFound } from '../utils/errors.js';
 import { type Pagination, buildPage, toSkipTake } from '../utils/pagination.js';
 import { assertCourseAccess, assertStudentAccess, courseScope } from './access.service.js';
 import { assertSchoolSettingsEditable } from './demo.service.js';
 import { RISK_ORDER, levelsAtLeast } from './risk-level.js';
+import { currentAlert, evaluatedEnrollment } from './risk-scope.js';
 import { staffAlertSelect, studentAlertSelect, toStudentRiskView } from './risk-views.js';
 
 // ── Configuration ───────────────────────────────────────────────────────────
@@ -54,28 +55,35 @@ export interface EnrollmentEvaluation extends RiskEvaluation {
   metrics: RiskMetrics;
 }
 
-/** Evaluates every active enrollment of a course (optionally a subset of students). */
-export async function evaluateCourse(courseId: string, config: RiskConfig, studentIds?: string[]) {
+/**
+ * Evaluates the active enrollments of a course (optionally a subset of students).
+ * Students who are no longer ACTIVE are not evaluated (see risk-scope.ts).
+ */
+export async function evaluateCourse(
+  courseId: string,
+  config: RiskConfig,
+  studentIds?: string[],
+  db: Db = prisma,
+) {
   const studentFilter = studentIds ? { studentId: { in: studentIds } } : {};
-  const [enrollments, grades, attendance] = await Promise.all([
-    prisma.enrollment.findMany({
-      where: { courseId, status: 'ACTIVE', ...studentFilter },
-      select: { studentId: true },
-    }),
-    prisma.grade.findMany({
-      where: { assessment: { courseId }, ...studentFilter },
-      select: {
-        studentId: true,
-        score: true,
-        status: true,
-        assessment: { select: { maxScore: true, weight: true, dueDate: true } },
-      },
-    }),
-    prisma.attendance.findMany({
-      where: { courseId, ...studentFilter },
-      select: { studentId: true, status: true },
-    }),
-  ]);
+  // Sequential on purpose: inside a transaction all three share one connection.
+  const enrollments = await db.enrollment.findMany({
+    where: { courseId, ...evaluatedEnrollment, ...studentFilter },
+    select: { studentId: true },
+  });
+  const grades = await db.grade.findMany({
+    where: { assessment: { courseId }, ...studentFilter },
+    select: {
+      studentId: true,
+      score: true,
+      status: true,
+      assessment: { select: { maxScore: true, weight: true, dueDate: true } },
+    },
+  });
+  const attendance = await db.attendance.findMany({
+    where: { courseId, ...studentFilter },
+    select: { studentId: true, status: true },
+  });
 
   const gradesByStudent = new Map<string, GradePoint[]>();
   for (const g of grades) {
@@ -121,39 +129,68 @@ export function nextStatus(
   return prev.status === 'RESOLVED' ? 'OPEN' : prev.status;
 }
 
-async function persist(evaluations: EnrollmentEvaluation[]) {
+/** Writes the evaluations of one course. Runs inside recalculateCourse's transaction. */
+async function persist(tx: Db, courseId: string, evaluations: EnrollmentEvaluation[]) {
   if (evaluations.length === 0) return;
-  const courseIds = [...new Set(evaluations.map((e) => e.courseId))];
-  const existing = await prisma.riskAlert.findMany({
-    where: { courseId: { in: courseIds }, studentId: { in: evaluations.map((e) => e.studentId) } },
-    select: { studentId: true, courseId: true, level: true, status: true },
-  });
-  const prevByKey = new Map(existing.map((a) => [`${a.studentId}:${a.courseId}`, a]));
+  // Same order for locks and writes, so two writers can never deadlock.
+  const ordered = [...evaluations].sort((a, b) => a.studentId.localeCompare(b.studentId));
+  const studentIds = ordered.map((e) => e.studentId);
+  // FOR UPDATE: a teacher acknowledging an alert right now either commits first
+  // (and we read their status) or waits for us (and their change lands on top).
+  // Reading without the lock let a recalculation overwrite the acknowledgement.
+  const existing = await tx.$queryRaw<
+    { studentId: string; level: RiskLevel; status: AlertStatus }[]
+  >`
+    SELECT "studentId", level::text AS level, status::text AS status
+    FROM risk_alerts
+    WHERE "courseId" = ${courseId}::uuid AND "studentId" = ANY(${studentIds}::uuid[])
+    ORDER BY "studentId"
+    FOR UPDATE`;
+  const prevByStudent = new Map(existing.map((a) => [a.studentId, a]));
   const now = new Date();
 
-  await prisma.$transaction(
-    evaluations.map((e) => {
-      const prev = prevByKey.get(`${e.studentId}:${e.courseId}`);
-      const status = nextStatus(prev, e.level);
-      const reopened = status === 'OPEN' && prev?.status !== 'OPEN';
-      const data = {
-        level: e.level,
-        score: e.score,
-        factors: e.factors as unknown as Prisma.InputJsonValue,
-        metrics: { ...e.metrics, skipped: e.skipped } as unknown as Prisma.InputJsonValue,
-        status,
-        computedAt: now,
-      };
-      return prisma.riskAlert.upsert({
-        where: { studentId_courseId: { studentId: e.studentId, courseId: e.courseId } },
-        create: { studentId: e.studentId, courseId: e.courseId, ...data },
-        update: {
-          ...data,
-          previousLevel: prev?.level ?? null,
-          ...(reopened && { acknowledgedAt: null, acknowledgedById: null }),
-        },
-      });
-    }),
+  for (const e of ordered) {
+    const prev = prevByStudent.get(e.studentId);
+    const status = nextStatus(prev, e.level);
+    const reopened = status === 'OPEN' && prev?.status !== 'OPEN';
+    const data = {
+      level: e.level,
+      score: e.score,
+      factors: e.factors as unknown as Prisma.InputJsonValue,
+      metrics: { ...e.metrics, skipped: e.skipped } as unknown as Prisma.InputJsonValue,
+      status,
+      computedAt: now,
+    };
+    // One row per (student, course): the unique key makes this an atomic insert-or-update.
+    await tx.riskAlert.upsert({
+      where: { studentId_courseId: { studentId: e.studentId, courseId: e.courseId } },
+      create: { studentId: e.studentId, courseId: e.courseId, ...data },
+      update: {
+        ...data,
+        previousLevel: prev?.level ?? null,
+        ...(reopened && { acknowledgedAt: null, acknowledgedById: null }),
+      },
+    });
+  }
+}
+
+/**
+ * Re-scores one course (or some of its students) in a single transaction.
+ *
+ * The transaction-scoped advisory lock serializes recalculations of the same
+ * course. Each one reads the grades and attendance only after it holds the lock,
+ * so the recalculation that finishes last always worked from the latest
+ * committed data: an older evaluation can no longer overwrite a newer one.
+ */
+async function recalculateCourse(courseId: string, config: RiskConfig, studentIds?: string[]) {
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${courseId}, 0))`;
+      const evaluations = await evaluateCourse(courseId, config, studentIds, tx);
+      await persist(tx, courseId, evaluations);
+      return evaluations;
+    },
+    { maxWait: 10_000, timeout: 30_000 },
   );
 }
 
@@ -164,6 +201,11 @@ export interface RecalculationSummary {
   durationMs: number;
 }
 
+/**
+ * Full recalculation, one transaction per course. Alerts of dropped enrollments
+ * or inactive students are not deleted: they stop counting at read time and are
+ * kept as history (see risk-scope.ts).
+ */
 async function recalculateCourses(
   courseIds: string[],
   config: RiskConfig,
@@ -172,12 +214,7 @@ async function recalculateCourses(
   const byLevel: Record<RiskLevel, number> = { LOW: 0, MEDIUM: 0, HIGH: 0 };
   let evaluated = 0;
   for (const courseId of courseIds) {
-    const evaluations = await evaluateCourse(courseId, config);
-    await persist(evaluations);
-    // Alerts for students who are no longer actively enrolled are stale.
-    await prisma.riskAlert.deleteMany({
-      where: { courseId, student: { enrollments: { none: { courseId, status: 'ACTIVE' } } } },
-    });
+    const evaluations = await recalculateCourse(courseId, config);
     evaluated += evaluations.length;
     for (const e of evaluations) byLevel[e.level]++;
   }
@@ -207,9 +244,12 @@ export async function recalculate(user: AuthUser, courseId?: string) {
 }
 
 /**
- * Incremental recalculation after grades/attendance change, limited to the
- * affected students. Failures are logged, not thrown: the write that triggered
- * it has already been committed and must not be reported as failed.
+ * Incremental recalculation after grades, attendance or enrollments change,
+ * limited to the affected students. This is best effort: it runs after the write
+ * that triggered it has committed, so a failure is logged, not thrown, and the
+ * write is not reported as failed. The alert keeps its previous score until the
+ * next successful recalculation (any later write, a manual recalculation, or a
+ * saved configuration). Which alerts count never depends on this step.
  */
 export async function onPerformanceDataChanged(
   courseId: string,
@@ -222,10 +262,19 @@ export async function onPerformanceDataChanged(
     });
     if (!course) return;
     const config = await getRiskConfig(course.schoolId);
-    await persist(await evaluateCourse(courseId, config, studentIds));
+    await recalculateCourse(courseId, config, studentIds);
   } catch (err) {
     logger.error({ err, courseId }, 'Risk recalculation failed');
   }
+}
+
+/** A student became eligible again (reactivated): re-score each of their active enrollments. */
+export async function onStudentReactivated(studentId: string): Promise<void> {
+  const enrollments = await prisma.enrollment.findMany({
+    where: { studentId, status: 'ACTIVE' },
+    select: { courseId: true },
+  });
+  for (const { courseId } of enrollments) await onPerformanceDataChanged(courseId, [studentId]);
 }
 
 // ── Alert queries ───────────────────────────────────────────────────────────
@@ -238,16 +287,21 @@ export async function listAlerts(
     status?: AlertStatus;
     courseId?: string;
     studentId?: string;
+    /** Also list history: alerts of dropped enrollments or inactive students. */
+    includeInactive?: boolean;
   },
 ) {
   const where: Prisma.RiskAlertWhereInput = {
+    ...(q.includeInactive ? {} : currentAlert),
     course: courseScope(user),
     courseId: q.courseId,
     studentId: q.studentId,
     status: q.status,
     level: q.level ?? (q.minLevel ? { in: levelsAtLeast(q.minLevel) } : undefined),
   };
-  const [items, total] = await prisma.$transaction([
+  // Not a batch transaction: Prisma loads the composite-key `enrollment` relation with a
+  // second query, which inside a transaction would overlap on one connection (pg deprecates that).
+  const [items, total] = await Promise.all([
     prisma.riskAlert.findMany({
       where,
       select: staffAlertSelect,
@@ -275,7 +329,7 @@ export async function updateAlert(
 ) {
   const alert = await getAlert(user, id);
   await assertCourseAccess(prisma, user, alert.course.id, { manage: true });
-  return prisma.riskAlert.update({
+  await prisma.riskAlert.update({
     where: { id },
     data: {
       status: input.status,
@@ -283,8 +337,11 @@ export async function updateAlert(
       acknowledgedAt: input.status === 'OPEN' ? null : new Date(),
       acknowledgedById: input.status === 'OPEN' ? null : user.id,
     },
-    select: staffAlertSelect,
+    select: { id: true },
   });
+  // Read back separately: an update that selects the composite-key `enrollment`
+  // relation reads it inside Prisma's implicit transaction with overlapping queries.
+  return getAlert(user, id);
 }
 
 /**
@@ -293,7 +350,7 @@ export async function updateAlert(
  */
 export async function getStudentRisk(user: AuthUser, studentId: string) {
   await assertStudentAccess(prisma, user, studentId);
-  const where = { studentId, course: courseScope(user) };
+  const where = { studentId, course: courseScope(user), ...currentAlert };
   const orderBy = { score: 'desc' } as const;
   if (user.role === 'STUDENT') {
     const rows = await prisma.riskAlert.findMany({ where, select: studentAlertSelect, orderBy });

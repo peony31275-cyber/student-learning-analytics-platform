@@ -6,6 +6,7 @@ import { type Pagination, buildPage, toSkipTake } from '../utils/pagination.js';
 import type { CreateCourseInput, UpdateCourseInput } from '../validators/resource.validators.js';
 import { assertCourseAccess, courseScope } from './access.service.js';
 import { demoDeleteRefused, isDemoMode } from './demo.service.js';
+import { currentAlert } from './risk-scope.js';
 
 const courseSelect = {
   id: true,
@@ -176,8 +177,9 @@ export async function getRoster(user: AuthUser, courseId: string) {
     },
     orderBy: [{ student: { lastName: 'asc' } }, { student: { firstName: 'asc' } }],
   });
+  // A dropped student's alert is history: it is not shown as their current risk.
   const alerts = await prisma.riskAlert.findMany({
-    where: { courseId },
+    where: { courseId, ...currentAlert },
     select: { studentId: true, level: true, score: true },
   });
   const byStudent = new Map(alerts.map((a) => [a.studentId, a]));

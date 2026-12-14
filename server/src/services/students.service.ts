@@ -11,6 +11,8 @@ import type {
 import { assertStudentAccess, courseScope, studentScope } from './access.service.js';
 import { pendingInvite } from './activation.service.js';
 import { highestRisk, levelsAtLeast } from './risk-level.js';
+import { currentAlert } from './risk-scope.js';
+import { onPerformanceDataChanged, onStudentReactivated } from './risk.service.js';
 
 /** Selection depends on the caller: counts and risk are limited to courses they can see. */
 const listSelect = (user: AuthUser) =>
@@ -25,7 +27,10 @@ const listSelect = (user: AuthUser) =>
     userId: true,
     _count: { select: { enrollments: { where: { status: 'ACTIVE', course: courseScope(user) } } } },
     // Risk shown to a teacher only reflects the courses they can see.
-    riskAlerts: { where: { course: courseScope(user) }, select: { level: true, courseId: true } },
+    riskAlerts: {
+      where: { course: courseScope(user), ...currentAlert },
+      select: { level: true, courseId: true },
+    },
   }) satisfies Prisma.StudentProfileSelect;
 
 export async function listStudents(user: AuthUser, q: ListStudentsQuery) {
@@ -45,7 +50,7 @@ export async function listStudents(user: AuthUser, q: ListStudentsQuery) {
   if (q.status) filters.push({ status: q.status });
   if (q.riskLevel) {
     // Match the student's *highest* visible level, consistent with the riskLevel shown in each row.
-    const scoped = { course: courseScope(user) };
+    const scoped = { course: courseScope(user), ...currentAlert };
     const higher = levelsAtLeast(q.riskLevel).filter((l) => l !== q.riskLevel);
     filters.push({ riskAlerts: { some: { ...scoped, level: q.riskLevel } } });
     if (higher.length) filters.push({ riskAlerts: { none: { ...scoped, level: { in: higher } } } });
@@ -131,7 +136,7 @@ export async function getStudent(user: AuthUser, id: string) {
         orderBy: { course: { code: 'asc' } },
       },
       riskAlerts: {
-        where: { course: courseScope(user) },
+        where: { course: courseScope(user), ...currentAlert },
         select: {
           id: true,
           courseId: true,
@@ -180,7 +185,7 @@ export async function createStudent(user: AuthUser, input: CreateStudentInput) {
   if (duplicate) throw conflict(`Student number ${input.studentNumber} is already in use`);
 
   // One transaction: the profile never exists without its initial enrollments.
-  return prisma.$transaction(async (tx) => {
+  const created = await prisma.$transaction(async (tx) => {
     const student = await tx.studentProfile.create({
       data: {
         schoolId: user.schoolId,
@@ -198,6 +203,8 @@ export async function createStudent(user: AuthUser, input: CreateStudentInput) {
     }
     return student;
   });
+  for (const courseId of courseIds) await onPerformanceDataChanged(courseId, [created.id]);
+  return created;
 }
 
 export async function updateStudent(user: AuthUser, id: string, input: UpdateStudentInput) {
@@ -209,5 +216,8 @@ export async function updateStudent(user: AuthUser, id: string, input: UpdateStu
     });
     if (clash) throw conflict(`Student number ${input.studentNumber} is already in use`);
   }
-  return prisma.studentProfile.update({ where: { id }, data: input });
+  const updated = await prisma.studentProfile.update({ where: { id }, data: input });
+  // Leaving ACTIVE needs no risk work (alerts stop counting at read time); coming back re-scores.
+  if (input.status === 'ACTIVE') await onStudentReactivated(id);
+  return updated;
 }

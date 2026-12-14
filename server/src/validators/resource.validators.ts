@@ -221,6 +221,8 @@ export const listAlertsQuery = paginationQuery.extend({
   courseId: uuid.optional(),
   studentId: uuid.optional(),
   minLevel: z.enum(RiskLevel).optional(),
+  /** "true" also lists history: alerts of dropped enrollments or inactive students. */
+  includeInactive: z.stringbool().default(false),
 });
 
 export const updateAlertSchema = z.object({

@@ -76,7 +76,8 @@ export async function updateAssessment(
     if (above > 0) throw conflict(`${above} existing grade(s) exceed the new maximum score`);
   }
   const a = await prisma.assessment.update({ where: { id }, data: input });
-  if (input.maxScore !== undefined || input.weight !== undefined) {
+  // Due dates decide which assessments are "recent", so they change scores too.
+  if (input.maxScore !== undefined || input.weight !== undefined || input.dueDate !== undefined) {
     await onPerformanceDataChanged(assessment.courseId);
   }
   return { ...a, maxScore: Number(a.maxScore), weight: Number(a.weight) };
