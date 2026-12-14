@@ -19,6 +19,10 @@ server/src/generated/
 # Local PostgreSQL data directories, wherever they end up
 .pgdata*/
 
+# Playwright reports, traces and screenshots
+e2e/test-results/
+e2e/playwright-report/
+
 # logs / OS / editor
 *.log
 npm-debug.log*
