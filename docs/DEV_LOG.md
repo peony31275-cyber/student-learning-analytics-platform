@@ -231,6 +231,18 @@ client and `src/server.ts`): lines 97.40% (975/1001), statements 96.00% (1105/11
 99.42% (348/350), branches 81.65% (512/627). Before: lines 92.61%, statements 90.75%, functions
 93.69%, branches 75.91%. The web app's coverage is not measured.
 
+**Upgrade rehearsal and production smoke test** (local only, on throwaway embedded PostgreSQL): a
+database built by `main` (its two migrations and its seed: 180 enrollments, 180 alerts, 1,440
+grades, 3,240 attendance records), with one HIGH-risk enrollment dropped the way the old code leaves
+it, then this branch's `prisma migrate deploy`. The preflight query returned 0; the foreign key was
+added with every row count unchanged; a second deploy had nothing to apply. The production build
+then served it with `NODE_ENV=production`: health 200, Helmet headers (CSP, HSTS, nosniff), SPA deep
+links, an `HttpOnly; Secure; SameSite=Lax` cookie, the dashboard's at-risk count (16) equal to a SQL
+count of current alerts, the dropped enrollment's alert absent from lists but kept with its note,
+and a full recalculation that no longer deletes it. With `DEMO_MODE=true` a valid school edit and a
+protected password change got `403 DEMO_RESTRICTED`; `DEMO_MODE=true` without a protected list, and
+an empty `DEMO_MODE`, both stopped the server at startup (30 checks, all passing).
+
 `npm audit` lists 13 advisories (1 critical, 3 high, 9 moderate), 4 of them in production
 dependencies: `cross-spawn` 7.0.6 (critical; command injection on Windows) and `effect` 3.20.0 (high),
 both pulled in by the Prisma CLI, which `npm start` uses for `migrate deploy`. The same versions are
