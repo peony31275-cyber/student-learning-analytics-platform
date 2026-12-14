@@ -10,6 +10,7 @@ import {
   assertStudentAccess,
   courseScope,
 } from './access.service.js';
+import { demoDeleteRefused, isDemoMode } from './demo.service.js';
 import { onPerformanceDataChanged } from './risk.service.js';
 
 const pct = (score: number | null, max: number) =>
@@ -83,6 +84,12 @@ export async function updateAssessment(
 
 export async function deleteAssessment(user: AuthUser, id: string) {
   const assessment = await assertAssessmentAccess(prisma, user, id, { manage: true });
+  if (isDemoMode()) {
+    // An ungraded assessment changes no score, so there is nothing to recalculate.
+    const { count } = await prisma.assessment.deleteMany({ where: { id, grades: { none: {} } } });
+    if (count === 0) throw demoDeleteRefused('assessment');
+    return;
+  }
   await prisma.assessment.delete({ where: { id } });
   await onPerformanceDataChanged(assessment.courseId);
 }

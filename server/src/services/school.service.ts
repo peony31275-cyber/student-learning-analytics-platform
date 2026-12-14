@@ -1,5 +1,6 @@
 import { prisma } from '../lib/prisma.js';
 import type { AuthUser } from '../types/auth.js';
+import { assertSchoolSettingsEditable } from './demo.service.js';
 
 export async function getSchool(user: AuthUser) {
   const school = await prisma.school.findUniqueOrThrow({
@@ -15,6 +16,7 @@ export async function getSchool(user: AuthUser) {
 }
 
 export async function updateSchool(user: AuthUser, input: { name?: string; timezone?: string }) {
+  assertSchoolSettingsEditable('school profile');
   await prisma.school.update({ where: { id: user.schoolId }, data: input });
   return getSchool(user);
 }

@@ -5,6 +5,7 @@ import type { AuthUser } from '../types/auth.js';
 import { badRequest, conflict, notFound } from '../utils/errors.js';
 import { type Pagination, buildPage, toSkipTake } from '../utils/pagination.js';
 import type { CreateUserInput, UpdateUserInput } from '../validators/resource.validators.js';
+import { assertAccountNotProtected, isProtectedDemoAccount } from './demo.service.js';
 
 /** Explicit allow-list of columns: passwordHash and tokenVersion can never leak. */
 const userSelect = {
@@ -20,6 +21,11 @@ const userSelect = {
   teacherProfile: { select: { id: true, department: true, title: true } },
   studentProfile: { select: { id: true, studentNumber: true } },
 } satisfies Prisma.UserSelect;
+
+type UserRow = Prisma.UserGetPayload<{ select: typeof userSelect }>;
+
+/** Flags the shared public-demo accounts so the admin UI can explain why they are locked. */
+const toUserDto = (u: UserRow) => ({ ...u, demoProtected: isProtectedDemoAccount(u.email) });
 
 export async function listUsers(
   admin: AuthUser,
@@ -46,7 +52,7 @@ export async function listUsers(
     }),
     prisma.user.count({ where }),
   ]);
-  return buildPage(items, total, q);
+  return buildPage(items.map(toUserDto), total, q);
 }
 
 export async function getUser(admin: AuthUser, id: string) {
@@ -55,7 +61,7 @@ export async function getUser(admin: AuthUser, id: string) {
     select: userSelect,
   });
   if (!user) throw notFound('User');
-  return user;
+  return toUserDto(user);
 }
 
 export async function createUser(admin: AuthUser, input: CreateUserInput) {
@@ -96,7 +102,9 @@ export async function createUser(admin: AuthUser, input: CreateUserInput) {
         data: { revokedAt: new Date() },
       });
     }
-    return tx.user.findUniqueOrThrow({ where: { id: user.id }, select: userSelect });
+    return toUserDto(
+      await tx.user.findUniqueOrThrow({ where: { id: user.id }, select: userSelect }),
+    );
   });
 }
 
@@ -104,8 +112,9 @@ export async function updateUser(admin: AuthUser, id: string, input: UpdateUserI
   const existing = await getUser(admin, id);
   if (id === admin.id && input.isActive === false)
     throw badRequest('You cannot deactivate your own account');
+  if (input.isActive === false) assertAccountNotProtected(existing.email, 'deactivate');
 
-  return prisma.user.update({
+  const updated = await prisma.user.update({
     where: { id },
     data: {
       firstName: input.firstName,
@@ -120,4 +129,5 @@ export async function updateUser(admin: AuthUser, id: string, input: UpdateUserI
     },
     select: userSelect,
   });
+  return toUserDto(updated);
 }

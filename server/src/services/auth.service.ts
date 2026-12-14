@@ -4,6 +4,7 @@ import { prisma } from '../lib/prisma.js';
 import type { AuthUser } from '../types/auth.js';
 import { AppError, unauthorized } from '../utils/errors.js';
 import type { ChangePasswordInput, LoginInput } from '../validators/auth.validators.js';
+import { assertAccountNotProtected, demoInfo } from './demo.service.js';
 
 const INVALID_CREDENTIALS = 'Invalid email or password';
 
@@ -19,6 +20,8 @@ export function toSessionUser(u: AuthUser) {
     teacherId: u.teacherId,
     studentId: u.studentId,
     mustChangePassword: u.mustChangePassword,
+    /** Lets the UI explain public-demo restrictions before the server refuses them. */
+    demo: demoInfo(u.email),
   };
 }
 export type SessionUser = ReturnType<typeof toSessionUser>;
@@ -80,8 +83,9 @@ export async function login({ email, password }: LoginInput) {
 export async function changePassword(userId: string, input: ChangePasswordInput) {
   const user = await prisma.user.findUniqueOrThrow({
     where: { id: userId },
-    select: { passwordHash: true },
+    select: { email: true, passwordHash: true },
   });
+  assertAccountNotProtected(user.email, 'change-password');
   if (!(await verifyPassword(input.currentPassword, user.passwordHash))) {
     throw new AppError(400, 'INVALID_PASSWORD', 'Current password is incorrect');
   }
@@ -100,5 +104,10 @@ export async function changePassword(userId: string, input: ChangePasswordInput)
 
 /** Revokes all existing tokens for the user ("log out everywhere"). */
 export async function revokeAllSessions(userId: string) {
+  const user = await prisma.user.findUniqueOrThrow({
+    where: { id: userId },
+    select: { email: true },
+  });
+  assertAccountNotProtected(user.email, 'logout-all');
   await prisma.user.update({ where: { id: userId }, data: { tokenVersion: { increment: 1 } } });
 }

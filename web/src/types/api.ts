@@ -31,6 +31,15 @@ export interface SessionUser {
   studentId: string | null;
   /** Signed in with a temporary password: must set their own before anything else. */
   mustChangePassword: boolean;
+  /** Public demo restrictions the server enforces (see the server's demo.service). */
+  demo?: DemoInfo;
+}
+
+export interface DemoInfo {
+  /** The server runs as the public demo (DEMO_MODE). */
+  enabled: boolean;
+  /** This is a shared demo account: its password and sessions are locked. */
+  protectedAccount: boolean;
 }
 
 export interface StudentListItem {
@@ -298,6 +307,8 @@ export interface AdminUser {
   createdAt: string;
   teacherProfile: { id: string; department: string | null; title: string | null } | null;
   studentProfile: { id: string; studentNumber: string } | null;
+  /** A shared public-demo account, which cannot be disabled. */
+  demoProtected?: boolean;
 }
 
 export interface School {

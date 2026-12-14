@@ -43,10 +43,32 @@ const envSchema = z
      * A real channel (e.g. email) would be added here. dev-link is refused in production.
      */
     INVITE_DELIVERY: z.enum(['disabled', 'dev-link']).default('disabled'),
+    /**
+     * Public demo protection (see services/demo.service.ts). Off by default: with
+     * DEMO_MODE unset or "false" the application behaves exactly as without it.
+     */
+    DEMO_MODE: z.stringbool().default(false),
+    /**
+     * Comma-separated login emails of the shared demo accounts whose credentials are
+     * published. In demo mode nobody can lock other visitors out of these accounts.
+     */
+    DEMO_PROTECTED_EMAILS: z
+      .string()
+      .default('')
+      .transform((s) =>
+        s
+          .split(',')
+          .map((e) => e.trim().toLowerCase())
+          .filter(Boolean),
+      ),
   })
   .refine((e) => !(e.NODE_ENV === 'production' && e.INVITE_DELIVERY === 'dev-link'), {
     path: ['INVITE_DELIVERY'],
     message: 'dev-link exposes activation links and is not allowed in production',
+  })
+  .refine((e) => !e.DEMO_MODE || e.DEMO_PROTECTED_EMAILS.length > 0, {
+    path: ['DEMO_PROTECTED_EMAILS'],
+    message: 'list the shared demo accounts to protect when DEMO_MODE is on',
   });
 
 export type Env = z.infer<typeof envSchema>;

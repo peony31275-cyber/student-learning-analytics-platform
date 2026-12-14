@@ -5,6 +5,7 @@ import { badRequest, conflict, forbidden } from '../utils/errors.js';
 import { type Pagination, buildPage, toSkipTake } from '../utils/pagination.js';
 import type { CreateCourseInput, UpdateCourseInput } from '../validators/resource.validators.js';
 import { assertCourseAccess, courseScope } from './access.service.js';
+import { demoDeleteRefused, isDemoMode } from './demo.service.js';
 
 const courseSelect = {
   id: true,
@@ -142,6 +143,14 @@ export async function updateCourse(user: AuthUser, id: string, input: UpdateCour
 
 export async function deleteCourse(user: AuthUser, id: string) {
   await assertCourseAccess(prisma, user, id, { manage: true });
+  if (isDemoMode()) {
+    // One conditional statement, so data recorded meanwhile cannot slip through a check-then-delete.
+    const { count } = await prisma.course.deleteMany({
+      where: { id, enrollments: { none: {} }, assessments: { none: {} }, attendance: { none: {} } },
+    });
+    if (count === 0) throw demoDeleteRefused('course');
+    return;
+  }
   // Cascades to enrollments, assessments, grades, attendance and alerts (FK ON DELETE CASCADE).
   await prisma.course.delete({ where: { id } });
 }

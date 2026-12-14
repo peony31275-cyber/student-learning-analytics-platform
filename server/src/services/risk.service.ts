@@ -23,6 +23,7 @@ import type { AuthUser } from '../types/auth.js';
 import { notFound } from '../utils/errors.js';
 import { type Pagination, buildPage, toSkipTake } from '../utils/pagination.js';
 import { assertCourseAccess, assertStudentAccess, courseScope } from './access.service.js';
+import { assertSchoolSettingsEditable } from './demo.service.js';
 import { RISK_ORDER, levelsAtLeast } from './risk-level.js';
 import { staffAlertSelect, studentAlertSelect, toStudentRiskView } from './risk-views.js';
 
@@ -37,6 +38,7 @@ export async function getRiskConfig(schoolId: string): Promise<RiskConfig> {
 }
 
 export async function updateRiskConfig(user: AuthUser, input: unknown) {
+  assertSchoolSettingsEditable('early-warning settings');
   const config = riskConfigSchema.parse(input);
   await prisma.school.update({ where: { id: user.schoolId }, data: { riskConfig: config } });
   // New thresholds apply to everyone immediately.
