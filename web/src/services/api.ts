@@ -47,7 +47,8 @@ export const api = {
       data(http.patch<{ data: unknown }>(`/students/${id}`, body)),
     grades: (id: string, courseId?: string) =>
       data(http.get<{ data: T.StudentGrade[] }>(`/students/${id}/grades`, { courseId })),
-    risk: (id: string) => data(http.get<{ data: T.RiskAlert[] }>(`/students/${id}/risk`)),
+    // Staff receive full RiskAlerts; a student only the StudentRiskAlert subset.
+    risk: (id: string) => data(http.get<{ data: T.StudentRiskAlert[] }>(`/students/${id}/risk`)),
     progress: (id: string) =>
       data(http.get<{ data: T.StudentProgress }>(`/analytics/students/${id}/progress`)),
   },

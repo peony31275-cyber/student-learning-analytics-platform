@@ -182,19 +182,27 @@ export interface RiskFactor {
   suggestion: string;
 }
 
-export interface RiskAlert {
+/**
+ * What a student receives for their own alerts: the explanation only. `suggestion`
+ * on each factor is advice written for the student, not the staff action.
+ */
+export interface StudentRiskAlert {
   id: string;
   level: RiskLevel;
   previousLevel: RiskLevel | null;
   score: number;
   factors: RiskFactor[];
+  computedAt: string;
+  course: { id: string; code: string; name: string };
+}
+
+/** The full alert staff work with: intervention status, private note, raw metrics. */
+export interface RiskAlert extends StudentRiskAlert {
   metrics: Record<string, unknown>;
   status: AlertStatus;
-  computedAt: string;
   acknowledgedAt: string | null;
   note: string | null;
   student: StudentRef & { gradeLevel: number };
-  course: { id: string; code: string; name: string };
 }
 
 export type LevelCounts = Record<RiskLevel, number>;

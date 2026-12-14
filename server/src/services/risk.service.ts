@@ -24,6 +24,7 @@ import { notFound } from '../utils/errors.js';
 import { type Pagination, buildPage, toSkipTake } from '../utils/pagination.js';
 import { assertCourseAccess, assertStudentAccess, courseScope } from './access.service.js';
 import { RISK_ORDER, levelsAtLeast } from './risk-level.js';
+import { staffAlertSelect, studentAlertSelect, toStudentRiskView } from './risk-views.js';
 
 // ── Configuration ───────────────────────────────────────────────────────────
 
@@ -227,23 +228,6 @@ export async function onPerformanceDataChanged(
 
 // ── Alert queries ───────────────────────────────────────────────────────────
 
-const alertSelect = {
-  id: true,
-  level: true,
-  previousLevel: true,
-  score: true,
-  factors: true,
-  metrics: true,
-  status: true,
-  computedAt: true,
-  acknowledgedAt: true,
-  note: true,
-  student: {
-    select: { id: true, studentNumber: true, firstName: true, lastName: true, gradeLevel: true },
-  },
-  course: { select: { id: true, code: true, name: true } },
-} satisfies Prisma.RiskAlertSelect;
-
 export async function listAlerts(
   user: AuthUser,
   q: Pagination & {
@@ -264,7 +248,7 @@ export async function listAlerts(
   const [items, total] = await prisma.$transaction([
     prisma.riskAlert.findMany({
       where,
-      select: alertSelect,
+      select: staffAlertSelect,
       orderBy: [{ score: 'desc' }, { computedAt: 'desc' }],
       ...toSkipTake(q),
     }),
@@ -276,7 +260,7 @@ export async function listAlerts(
 export async function getAlert(user: AuthUser, id: string) {
   const alert = await prisma.riskAlert.findFirst({
     where: { id, course: courseScope(user) },
-    select: alertSelect,
+    select: staffAlertSelect,
   });
   if (!alert) throw notFound('Risk alert');
   return alert;
@@ -297,16 +281,21 @@ export async function updateAlert(
       acknowledgedAt: input.status === 'OPEN' ? null : new Date(),
       acknowledgedById: input.status === 'OPEN' ? null : user.id,
     },
-    select: alertSelect,
+    select: staffAlertSelect,
   });
 }
 
-/** A student's own alerts, used by the student dashboard (includes suggestions). */
+/**
+ * The risk alerts of one student, shaped for the caller: staff get the full
+ * alert, a student gets only the explanation of their own score (see risk-views.ts).
+ */
 export async function getStudentRisk(user: AuthUser, studentId: string) {
   await assertStudentAccess(prisma, user, studentId);
-  return prisma.riskAlert.findMany({
-    where: { studentId, course: courseScope(user) },
-    select: alertSelect,
-    orderBy: { score: 'desc' },
-  });
+  const where = { studentId, course: courseScope(user) };
+  const orderBy = { score: 'desc' } as const;
+  if (user.role === 'STUDENT') {
+    const rows = await prisma.riskAlert.findMany({ where, select: studentAlertSelect, orderBy });
+    return rows.map(toStudentRiskView);
+  }
+  return prisma.riskAlert.findMany({ where, select: staffAlertSelect, orderBy });
 }

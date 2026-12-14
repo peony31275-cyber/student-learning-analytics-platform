@@ -137,8 +137,9 @@ export async function getStudent(user: AuthUser, id: string) {
           courseId: true,
           level: true,
           score: true,
-          status: true,
           computedAt: true,
+          // Where the teacher is in the intervention workflow is staff-only.
+          status: user.role !== 'STUDENT',
         },
       },
     },
