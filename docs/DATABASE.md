@@ -115,7 +115,8 @@ queue instead of deadlocking (an earlier version without it hit PostgreSQL `40P0
   `activation_tokens` table; additive only, no existing data is changed); and
   `risk_alert_enrollment_fk` (adds the composite foreign key from `risk_alerts` to `enrollments`;
   changes no rows, but fails if an alert has no matching enrollment, so its `migration.sql` starts
-  with a read-only preflight query to run first on an existing database).
+  with a read-only preflight query to run first on an existing database; what a failure means for
+  the live demo, and how to recover, is in `docs/DEPLOYMENT.md`).
 - `npm run db:seed -w server`: truncates and recreates deterministic demo data with a seeded
   PRNG (1 school, 9 users, 60 students, 6 courses, 180 enrollments, 48 assessments, 1,440 grades,
   3,240 attendance records), then runs the risk engine. Running it twice gives identical data.

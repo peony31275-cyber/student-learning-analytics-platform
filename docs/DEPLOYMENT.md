@@ -145,25 +145,54 @@ seeded ones): a protected account that still had to change its password could no
 
 Render redeploys on every push to `main`, and `npm start` applies pending migrations to Neon before
 the server starts. Merging into `main` is therefore a production deploy and a production migration.
+Because the migration runs in the start command, it also runs on every process start: deploys,
+rollbacks, restarts, and each time the free instance wakes up after sleeping.
+
+**What does not deploy.** Pushing another branch, or opening a pull request, deploys nothing from
+this repository's configuration: `render.yaml` sets no `branch` (the service follows the branch it
+was created with, `main`) and no `previews`, and the GitHub Actions workflow has no secrets and no
+deploy step. Render also has a per-service **Pull Request Previews** setting that lives only in the
+dashboard (off by default). Check that it is off before opening a pull request: a preview copies
+the service's environment, so its `npm start` would run `migrate deploy` against the Neon database.
 
 1. **Check locally first:** `npm run format:check`, `npm run lint`, `npm run typecheck`, `npm test`,
    `npm run build` and `npm run test:e2e` (none of them can reach Neon).
 2. **Check pending migrations:** `npm run db:neon:status -w server` (read-only). For
    `20261214030000_risk_alert_enrollment_fk`, run the preflight query in its `migration.sql` in the
    Neon SQL editor. It is read-only and must return `0`; otherwise the foreign key cannot be added.
+   Do not skip it: see "If the migration fails" below.
 3. **Set new environment variables before merging**, if the release needs them.
-4. **Merge and watch the deploy** in the Render dashboard. If a migration fails, the new deploy fails
-   its health check and Render keeps the previous deploy serving.
+4. **Merge and watch the deploy** in the Render dashboard.
 5. **Verify:** `curl https://learning-analytics-9bfz.onrender.com/api/health`, then the checks in
    section 5.
+
+**If the migration fails.** The new deploy never starts and Render keeps the previous one serving,
+but only until that process next restarts. Prisma records the failed migration, and from then on
+every `migrate deploy` stops with `P3009` ("migrate found failed migrations"), including the one in
+the old deploy's own start command. On the free plan the next wake-up after sleeping is such a
+restart, so the live demo would go down. Resolve it right away, from `server/` with this branch's
+code:
+
+```bash
+npx prisma migrate resolve --rolled-back 20261214030000_risk_alert_enrollment_fk --config prisma.neon.config.ts
+```
+
+Then remove what the preflight found (alerts with no enrollment) and deploy again. The failed
+statement changes nothing: adding a constraint is a single statement, so it is applied completely
+or not at all.
 
 **Rolling back.** Render's **Rollback** restores the previous build; migrations are not reverted.
 The `risk_alert_enrollment_fk` migration only adds a foreign key, and the code before it works with
 that key in place, so a code rollback alone is safe. Should the key ever have to go, drop it with
 `ALTER TABLE risk_alerts DROP CONSTRAINT "risk_alerts_studentId_courseId_fkey";` and record that with
 `npx prisma migrate resolve --rolled-back 20261214030000_risk_alert_enrollment_fk --config prisma.neon.config.ts`
-(from `server/`). A migration that failed halfway must also be marked with `migrate resolve` before
-the next deploy can apply anything.
+(from `server/`).
+
+Both paths were rehearsed locally against a database built by `main` (see the development log):
+after the upgrade, `main`'s `migrate deploy` accepts the extra applied migration and `main`'s server
+recalculates, drops enrollments and deletes courses with the key in place; after a forced failure,
+the old start command fails with `P3009` until `migrate resolve` is run, and then both the old start
+and the retried upgrade succeed.
 
 ## Notes
 

@@ -161,6 +161,19 @@ tip written for the student, course). The student shape is built field by field,
 to the table later does not reach students by accident. Earlier, the student response used the staff
 select and only the UI hid the note; a test now checks every student-reachable endpoint for it.
 
+The other routes a student can call follow the same rule through `services/student-views.ts`:
+
+- **Attendance:** a student's query does not select the note a teacher recorded with a mark.
+- **Courses:** students get the teacher's name and department; the email, which is also the
+  teacher's sign-in name, is for staff. No student screen needs it.
+- **School profile:** head counts are for staff; students get the name and time zone.
+- **Class averages** (the progress timeline and the assessment list): a student gets one only when
+  it pools at least 5 graded scores, and never the graded count. With two scores, a student who
+  knows their own could work out the classmate's exactly. Staff, who can read every grade anyway,
+  see averages and counts as before. Averages still move as grades come in, so a student who
+  checked before and after a teacher graded in small batches could estimate that batch; publishing
+  averages only once grading is closed would remove that, but the product has no such state.
+
 ### Public demo mode
 
 The live demo publishes its logins, so anyone can act as its admin. `DEMO_MODE=true` (off by
@@ -316,7 +329,7 @@ on localhost; no test targets the live demo or Neon.
 - [x] bcrypt password hashing, 72-byte limit, password policy
 - [x] httpOnly / Secure / SameSite=Lax cookie, pinned JWT algorithm, server-side revocation
 - [x] RBAC on every route plus row scoping in the service layer (application-level, no database RLS); 404 for out-of-scope IDs
-- [x] Role-specific response shapes: students never receive staff notes, alert workflow fields or raw metrics
+- [x] Role-specific response shapes: students never receive staff notes (alerts or attendance), alert workflow fields, raw metrics, teachers' sign-in emails, school head counts, or a class average pooling fewer than 5 scores
 - [x] Public demo mode (opt-in): shared accounts cannot be locked or disabled, school settings are read-only, data-holding courses and assessments cannot be deleted
 - [x] Zod validation of every body, query and path parameter (UUIDs checked before DB access; impossible calendar dates rejected)
 - [x] Parameterized SQL only; explicit `select` allow-lists (no `passwordHash` in any response)

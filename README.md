@@ -155,12 +155,13 @@ refuse to run against anything but localhost (see [docs/DEPLOYMENT.md](docs/DEPL
 Measured on the development machine on 2026-12-14 (see [docs/DEV_LOG.md](docs/DEV_LOG.md) for the
 record). Counts are tests as Vitest and Playwright report them.
 
-- **Server: 194 tests** in 14 files: 28 unit tests (risk engine, environment validation) and 166
+- **Server: 204 tests** in 15 files: 28 unit tests (risk engine, environment validation) and 176
   integration tests that go through the full HTTP stack against a real PostgreSQL database. They
   cover authentication, student activation (valid, invalid, expired, reused, revoked and concurrent
   tokens, disabled accounts), the first-sign-in password change, rate limiting, the authorization matrix (role checks,
   an object-level sweep of every student and course endpoint, cross-teacher and cross-school reads
-  and writes), what each role's responses contain, demo mode on and off, risk-alert consistency
+  and writes), what each role's responses contain (staff notes, teacher emails, school counts and
+  small-class averages stay away from students), demo mode on and off, risk-alert consistency
   (drops, re-enrollment, student status, concurrent recalculation, injected failures), CRUD,
   validation, transactions, analytics numbers checked by hand, and the alert lifecycle.
 - **Web: 38 tests** in 5 files (React Testing Library; 33 test definitions, two of them
@@ -169,8 +170,8 @@ record). Counts are tests as Vitest and Playwright report them.
 - **End-to-end: 12 Playwright tests** in 9 files covering admin, teacher and student workflows,
   access restrictions, demo mode and sign-out, in a real browser against the production build.
 - **Server coverage** (`npm run test:coverage -w server`, all of `server/src` except the generated
-  Prisma client and the `server.ts` entry point): lines 97.4%, statements 96.0%, functions 99.4%,
-  branches 81.7%; `domain/risk` 100% of lines. The web app's coverage is not measured.
+  Prisma client and the `server.ts` entry point): lines 97.4%, statements 96.1%, functions 99.4%,
+  branches 82.8%; `domain/risk` 100% of lines. The web app's coverage is not measured.
 - CI (`.github/workflows/ci.yml`) has two jobs, run on pushes to `main` and on pull requests: format, lint,
   typecheck, the server and web tests against a PostgreSQL service container and the production
   build; and the Playwright suite.
@@ -244,4 +245,11 @@ docs/                architecture, database, API, deployment, development log
   still saved, the error is logged and the scores catch up on the next recalculation.
 - Demo mode protects the shared accounts and settings, not every record: visitors can change grades,
   attendance and other ordinary data, and nothing resets them automatically.
+- Students see a class average only once it pools 5 graded scores, so no single classmate's score
+  can be worked out from it. A student comparing the average before and after a teacher grades a
+  small batch could still estimate that batch.
+- `npm audit` reports one high-severity advisory: a ReDoS in `effect` 3.20.0 (GHSA-7589-6fvf-x4pw),
+  which Prisma 7.10.1's CLI pins exactly. It is only loaded by the CLI to read `prisma.config.ts`,
+  which never uses the affected `Schema.TemplateLiteral`, and the running server does not load it.
+  No Prisma 7 release ships a fixed version yet; npm's only offered fix is a downgrade to Prisma 6.
 - There are no users, adoption figures or measured educational outcomes: the data is synthetic.

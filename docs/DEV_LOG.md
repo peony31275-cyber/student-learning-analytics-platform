@@ -218,7 +218,8 @@ Problems found while doing it:
 3. **No student outside a teacher's scope in the seed.** The seed enrolls every student in one course
    of each teacher, so the teacher-scope E2E test creates its own student in another teacher's course.
 
-**Measured results** (Windows 10, Node 24.14, 2026-12-14):
+**Measured results** at that point, before the security review below (Windows 10, Node 24.14,
+2026-12-14):
 
 ```
 server  Test Files 14 passed (14)   Tests 194 passed (194)    28 unit, 166 integration
@@ -243,10 +244,77 @@ and a full recalculation that no longer deletes it. With `DEMO_MODE=true` a vali
 protected password change got `403 DEMO_RESTRICTED`; `DEMO_MODE=true` without a protected list, and
 an empty `DEMO_MODE`, both stopped the server at startup (30 checks, all passing).
 
-`npm audit` lists 13 advisories (1 critical, 3 high, 9 moderate), 4 of them in production
-dependencies: `cross-spawn` 7.0.6 (critical; command injection on Windows) and `effect` 3.20.0 (high),
-both pulled in by the Prisma CLI, which `npm start` uses for `migrate deploy`. The same versions are
-on `main`; this work did not change them, and fixing them is a separate dependency upgrade.
+At this point `npm audit` listed 13 advisories (1 critical, 3 high, 9 moderate), 4 of them in
+production dependencies: `cross-spawn` 7.0.6 (critical; command injection on Windows) and `effect`
+3.20.0 (high), both pulled in by the Prisma CLI. The security review below dealt with them.
+
+## Security review (2026-12-14)
+
+A last review before pushing the branch looked at every route a student can call, the dependency
+advisories, the new migration and the release procedure.
+
+**What students received.** The student-reachable routes return the same resources staff use, and
+four of them sent more than any student screen shows. Each now picks its shape by role in
+`services/student-views.ts`; staff responses are unchanged.
+
+1. `GET /students/:id/attendance` returned the note a teacher records with a mark (for example why
+   an absence was excused). A student's query no longer selects it.
+2. Class averages could give a classmate's score away. With two graded scores, a student who knows
+   their own works the other one out exactly (an existing test asserted exactly that: 87.5 next to
+   the student's 85). `GET /courses/:id/assessments` also sent the graded count, so with one graded
+   classmate the "average" was that classmate's score. Students now get a class average only when it
+   pools at least 5 graded scores, and no graded count.
+3. Course responses included the teacher's email, which is also their sign-in name. No student screen
+   uses it; students now get the name and department.
+4. `GET /school` sent school-wide head counts. Not personal data, but no student screen uses them;
+   they are now for staff (data minimization rather than a vulnerability).
+
+10 integration tests (`student-disclosure.test.ts`); 7 failed against the code before the change.
+The other 3 check that staff keep the note and email and that out-of-scope callers still get 404.
+Two existing assertions moved to the staff view: the 87.5 class average (a student now gets `null`
+there) and the school counts. The Playwright student test now also checks, against the seeded
+build, that class averages still appear (seeded classes have about 30 students) and that no teacher
+email or attendance note reaches the student.
+
+**Dependencies.** `npm audit fix` without `--force` (its plan reviewed with `--dry-run` first)
+updated only `package-lock.json`, within the ranges the manifests already declare: `cross-spawn`
+7.0.6 → 7.1.2, `eslint` 10.14.0 → 10.17.0, `typescript-eslint` 8.72.1 → 8.76.0 (with `minimatch`
+10.2.6 → 11.0.13). 13 advisories became 1 (counted three times, through `effect`, `@prisma/config`
+and `prisma`). The one left is a ReDoS in `effect` 3.20.0 (GHSA-7589-6fvf-x4pw), which
+`@prisma/config` 7.10.1 pins exactly. 7.10.1 is the newest Prisma 7; npm's only fix is a downgrade to
+Prisma 6.12, and overriding the pin would change what the production start command runs, untested
+by Prisma. The package is only loaded by the Prisma CLI to read `prisma.config.ts`; `@prisma/config`
+never uses the affected `Schema.TemplateLiteral`, and the built server references neither package.
+`cross-spawn`'s advisories were Windows-only; Render runs Linux.
+
+**Migration and rollback rehearsal** (local only, embedded PostgreSQL, 19 checks, all passing). On a
+database built by `main`: after this branch's upgrade, `main`'s `migrate deploy` still succeeds (it
+ignores an applied migration it does not know), and `main`'s server recalculates, drops an
+enrollment and deletes a course with the new foreign key in place, leaving no alert without an
+enrollment. With an alert deliberately left without its enrollment, the preflight returned 1 and the
+upgrade failed (`P3018`) without a partial change. But `main`'s `migrate deploy` then failed too
+(`P3009`), so the deploy Render keeps serving would not survive its next restart, and on the free
+plan every wake-up from sleep is a restart. `prisma migrate resolve --rolled-back` fixed that, and
+after removing the orphan the upgrade succeeded. `docs/DEPLOYMENT.md` now says this.
+
+**Pushing and pull requests.** `render.yaml` sets no `branch` and no `previews`, and the CI workflow
+has no secrets or deploy step, so pushing the branch or opening a pull request deploys nothing from
+the repository's configuration. Render's per-service Pull Request Previews setting is only in the
+dashboard and has not been checked; a preview would run `migrate deploy` with the service's
+database, so it must be off.
+
+**Final measured results** (Windows 10, Node 24.14, 2026-12-14):
+
+```
+server  Test Files 15 passed (15)   Tests 204 passed (204)    28 unit, 176 integration
+web     Test Files  5 passed (5)    Tests  38 passed (38)     33 definitions; 2 parameterized (4 + 3 cases)
+e2e     9 spec files                12 passed (1.1 min)       Microsoft Edge, two local stacks
+```
+
+Server coverage: lines 97.44% (990/1016), statements 96.07% (1125/1171), functions 99.43% (355/357),
+branches 82.78% (529/639). Format, lint (ESLint 10.17), typecheck and the production build pass. A
+scan of the branch's changes found no connection strings, keys or tokens; only `server/.env.example`
+is tracked.
 
 ## Environment notes
 
@@ -261,3 +329,4 @@ on `main`; this work did not change them, and fixing them is a separate dependen
 - Docker image (not needed for the Render deployment; can be added later).
 - The hardening branch has not been pushed, so neither CI job has run it on GitHub yet; demo mode is
   not enabled on the live demo until the branch is deployed and the variables are set.
+- The `effect` advisory clears with a Prisma release that updates its pin.
