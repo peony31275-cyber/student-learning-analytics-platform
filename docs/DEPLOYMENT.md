@@ -160,39 +160,67 @@ the service's environment, so its `npm start` would run `migrate deploy` against
 2. **Check pending migrations:** `npm run db:neon:status -w server` (read-only). For
    `20261214030000_risk_alert_enrollment_fk`, run the preflight query in its `migration.sql` in the
    Neon SQL editor. It is read-only and must return `0`; otherwise the foreign key cannot be added.
-   Do not skip it: see "If the migration fails" below.
+   Do not skip it: see "Recovering from a failed migration" below.
 3. **Set new environment variables before merging**, if the release needs them.
 4. **Merge and watch the deploy** in the Render dashboard.
 5. **Verify:** `curl https://learning-analytics-9bfz.onrender.com/api/health`, then the checks in
    section 5.
 
-**If the migration fails.** The new deploy never starts and Render keeps the previous one serving,
-but only until that process next restarts. Prisma records the failed migration, and from then on
-every `migrate deploy` stops with `P3009` ("migrate found failed migrations"), including the one in
-the old deploy's own start command. On the free plan the next wake-up after sleeping is such a
-restart, so the live demo would go down. Resolve it right away, from `server/` with this branch's
-code:
+The two cases below need different steps. Tell them apart in the deploy log: a failed migration
+stops `migrate deploy` with `P3018` and the new deploy never goes live; a successful one logs
+"All migrations have been successfully applied".
+
+### Recovering from a failed migration
+
+The new deploy never starts and Render keeps the previous one serving, but only until that process
+next restarts. Prisma records the failed migration, and from then on every `migrate deploy` stops
+with `P3009` ("migrate found failed migrations"), including the one in the old deploy's own start
+command. On the free plan the next wake-up after sleeping is such a restart, so the live demo would
+go down. Resolve it right away, from `server/` in a checkout that contains this migration, with
+`server/.env.neon` in place:
 
 ```bash
 npx prisma migrate resolve --rolled-back 20261214030000_risk_alert_enrollment_fk --config prisma.neon.config.ts
 ```
 
-Then remove what the preflight found (alerts with no enrollment) and deploy again. The failed
-statement changes nothing: adding a constraint is a single statement, so it is applied completely
-or not at all.
+This only marks the failed attempt as rolled back in `_prisma_migrations`. The failed statement
+itself changed nothing: adding a constraint is a single statement, so it is applied completely or
+not at all. Then find the cause (the PostgreSQL error in the deploy log, and the preflight query),
+remove what the preflight found (alerts with no enrollment) and deploy again (**Manual Deploy →
+Deploy latest commit**).
 
-**Rolling back.** Render's **Rollback** restores the previous build; migrations are not reverted.
-The `risk_alert_enrollment_fk` migration only adds a foreign key, and the code before it works with
-that key in place, so a code rollback alone is safe. Should the key ever have to go, drop it with
-`ALTER TABLE risk_alerts DROP CONSTRAINT "risk_alerts_studentId_courseId_fkey";` and record that with
-`npx prisma migrate resolve --rolled-back 20261214030000_risk_alert_enrollment_fk --config prisma.neon.config.ts`
-(from `server/`).
+### Rolling back after a successful migration
 
-Both paths were rehearsed locally against a database built by `main` (see the development log):
-after the upgrade, `main`'s `migrate deploy` accepts the extra applied migration and `main`'s server
-recalculates, drops enrollments and deletes courses with the key in place; after a forced failure,
-the old start command fails with `P3009` until `migrate resolve` is run, and then both the old start
-and the retried upgrade succeed.
+Do not run `migrate resolve --rolled-back` here: it only accepts a migration in a failed state. On
+a migration that succeeded it stops with `P3012` and changes nothing.
+
+- **Roll back the code and keep the key.** Render's **Rollback** restores the previous build and
+  does not revert migrations, and nothing more is needed: the code before this migration works with
+  the key in place, and its start command (`migrate deploy`) finds nothing to apply. To make the
+  rollback permanent, also revert the merge on `main`; otherwise the next deploy of `main` brings
+  the change back.
+- **Remove the key only with a new migration** that drops it (with the composite relation removed
+  from `schema.prisma`), released like any other change.
+- **Do not drop the key by hand.** `_prisma_migrations` would still list the migration as applied,
+  `migrate status` would still report the schema up to date, and no later deploy would add the key
+  back. If it was dropped by hand anyway, re-add it with the `ALTER TABLE` statement in this
+  migration's `migration.sql`.
+
+### Rehearsal
+
+The database side of every step above was rehearsed locally on embedded PostgreSQL, never on Neon,
+with the migration files from before and after this change (the Render buttons were not):
+
+- **Failed migration** (see the development log): with an alert left without its enrollment, the
+  preflight returned 1 and the upgrade failed with `P3018`, leaving no partial change. `main`'s
+  start command then failed with `P3009` until `migrate resolve --rolled-back` was run; after that,
+  both `main`'s start and the retried upgrade succeeded.
+- **After a successful migration:** `main`'s `migrate deploy` succeeded with the key in place, and
+  `main`'s server recalculated, dropped an enrollment and deleted a course (see the development
+  log). `migrate resolve --rolled-back` stopped with `P3012` and left `_prisma_migrations`
+  unchanged. A new migration that drops the key applied cleanly, and `migrate status` was clean
+  afterwards. A key dropped by hand went unnoticed by both `migrate status` and `migrate deploy`
+  until it was re-added with the migration's own statement.
 
 ## Notes
 
