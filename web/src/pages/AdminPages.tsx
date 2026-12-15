@@ -126,7 +126,14 @@ export function UsersPage() {
                           )}
                         </td>
                         <td className="right">
-                          {u.id !== me?.id && (
+                          {u.id === me?.id ? null : u.demoProtected && u.isActive ? (
+                            <span
+                              className="subtle"
+                              title="Shared demo accounts cannot be disabled in the public demo"
+                            >
+                              Demo account
+                            </span>
+                          ) : (
                             <button
                               className="btn btn-sm"
                               disabled={toggle.isPending}
@@ -257,27 +264,36 @@ function CreateUserModal({ onClose }: { onClose: () => void }) {
 
 // ── Settings (school + early-warning configuration) ─────────────────────────
 export function SettingsPage() {
+  const { user } = useAuth();
+  // The public demo keeps school-wide settings fixed (enforced by the server).
+  const readOnly = user?.demo?.enabled === true;
   return (
     <>
       <PageHeader title="Settings" subtitle="School information and early-warning configuration" />
       <div className="stack">
-        <SchoolSettings />
-        <RiskSettings />
+        {readOnly && (
+          <div className="alert-box info">
+            Public demo: these settings are read-only, because changing them would affect every
+            visitor. You can still look through the rules and thresholds.
+          </div>
+        )}
+        <SchoolSettings readOnly={readOnly} />
+        <RiskSettings readOnly={readOnly} />
       </div>
     </>
   );
 }
 
-function SchoolSettings() {
+function SchoolSettings({ readOnly }: { readOnly: boolean }) {
   const school = useQuery({ queryKey: qk.school, queryFn: api.school.get });
   return (
     <Card title="School">
-      <QueryState query={school}>{(s) => <SchoolForm school={s} />}</QueryState>
+      <QueryState query={school}>{(s) => <SchoolForm school={s} readOnly={readOnly} />}</QueryState>
     </Card>
   );
 }
 
-function SchoolForm({ school: s }: { school: School }) {
+function SchoolForm({ school: s, readOnly }: { school: School; readOnly: boolean }) {
   const qc = useQueryClient();
   const [form, setForm] = useState({ name: s.name, timezone: s.timezone });
   const save = useMutation({
@@ -313,12 +329,14 @@ function SchoolForm({ school: s }: { school: School }) {
         </Field>
       </div>
       <div className="row">
-        <span className="subtle">
-          {s.counts.students} active students · {s.counts.teachers} teachers · {s.counts.courses}{' '}
-          courses
-        </span>
+        {s.counts && (
+          <span className="subtle">
+            {s.counts.students} active students · {s.counts.teachers} teachers · {s.counts.courses}{' '}
+            courses
+          </span>
+        )}
         <span className="spacer" />
-        <button className="btn btn-primary" disabled={save.isPending}>
+        <button className="btn btn-primary" disabled={readOnly || save.isPending}>
           Save
         </button>
       </div>
@@ -335,19 +353,21 @@ const RULE_HELP: Record<string, string> = {
   completion: 'Share of assigned work submitted. Below the threshold adds points.',
 };
 
-function RiskSettings() {
+function RiskSettings({ readOnly }: { readOnly: boolean }) {
   const config = useQuery({ queryKey: qk.riskConfig, queryFn: api.risk.config });
   return (
     <Card
       title="Early-warning rules"
       subtitle="Each triggered rule adds points; the total (0–100) decides the risk level. Saving recalculates every alert."
     >
-      <QueryState query={config}>{(c) => <RiskConfigForm config={c} />}</QueryState>
+      <QueryState query={config}>
+        {(c) => <RiskConfigForm config={c} readOnly={readOnly} />}
+      </QueryState>
     </Card>
   );
 }
 
-function RiskConfigForm({ config: saved }: { config: RiskConfig }) {
+function RiskConfigForm({ config: saved, readOnly }: { config: RiskConfig; readOnly: boolean }) {
   const qc = useQueryClient();
   const [draft, setDraft] = useState<RiskConfig>(() => structuredClone(saved));
   const save = useMutation({
@@ -482,7 +502,7 @@ function RiskConfigForm({ config: saved }: { config: RiskConfig }) {
         <button type="button" className="btn" onClick={() => setDraft(structuredClone(saved))}>
           Reset
         </button>
-        <button className="btn btn-primary" disabled={save.isPending}>
+        <button className="btn btn-primary" disabled={readOnly || save.isPending}>
           {save.isPending ? 'Saving & recalculating…' : 'Save and recalculate'}
         </button>
       </div>

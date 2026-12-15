@@ -17,6 +17,8 @@ import { prisma } from '../lib/prisma.js';
 import type { AuthUser } from '../types/auth.js';
 import { round } from '../utils/number.js';
 import { assertStudentAccess, courseScope } from './access.service.js';
+import { currentAlert } from './risk-scope.js';
+import { classAverageFor } from './student-views.js';
 
 export interface AnalyticsFilter {
   courseId?: string;
@@ -103,16 +105,21 @@ export async function overview(user: AuthUser, f: AnalyticsFilter) {
     prisma.assessment.count({ where: { courseId: { in: ids } } }),
     prisma.riskAlert.groupBy({
       by: ['level'],
-      where: { courseId: { in: ids } },
+      where: { courseId: { in: ids }, ...currentAlert },
       _count: { _all: true },
     }),
     prisma.riskAlert.findMany({
-      where: { courseId: { in: ids }, level: { in: ['MEDIUM', 'HIGH'] } },
+      where: { courseId: { in: ids }, level: { in: ['MEDIUM', 'HIGH'] }, ...currentAlert },
       distinct: ['studentId'],
       select: { studentId: true },
     }),
     prisma.riskAlert.count({
-      where: { courseId: { in: ids }, status: 'OPEN', level: { in: ['MEDIUM', 'HIGH'] } },
+      where: {
+        courseId: { in: ids },
+        status: 'OPEN',
+        level: { in: ['MEDIUM', 'HIGH'] },
+        ...currentAlert,
+      },
     }),
   ]);
 
@@ -199,7 +206,7 @@ export async function courseComparison(user: AuthUser, f: AnalyticsFilter) {
     }),
     prisma.riskAlert.groupBy({
       by: ['courseId', 'level'],
-      where: { courseId: { in: ids } },
+      where: { courseId: { in: ids }, ...currentAlert },
       _count: { _all: true },
     }),
   ]);
@@ -285,11 +292,11 @@ export async function riskDistribution(user: AuthUser, f: AnalyticsFilter) {
   const [grouped, flagged] = await Promise.all([
     prisma.riskAlert.groupBy({
       by: ['courseId', 'level'],
-      where: { courseId: { in: ids } },
+      where: { courseId: { in: ids }, ...currentAlert },
       _count: { _all: true },
     }),
     prisma.riskAlert.findMany({
-      where: { courseId: { in: ids }, level: { in: ['MEDIUM', 'HIGH'] } },
+      where: { courseId: { in: ids }, level: { in: ['MEDIUM', 'HIGH'] }, ...currentAlert },
       select: { factors: true },
     }),
   ]);
@@ -334,7 +341,7 @@ export async function studentProgress(user: AuthUser, studentId: string) {
   const [evaluations, alerts, timeline, attendanceWeekly] = await Promise.all([
     Promise.all(courseIds.map((id) => evaluateCourse(id, config, [studentId]))),
     prisma.riskAlert.findMany({
-      where: { studentId, courseId: { in: courseIds } },
+      where: { studentId, courseId: { in: courseIds }, ...currentAlert },
       select: { courseId: true, level: true, score: true },
     }),
     // Student's score on each assessment next to the class average for the same assessment.
@@ -348,14 +355,19 @@ export async function studentProgress(user: AuthUser, studentId: string) {
         percent: unknown;
         status: string;
         classAvg: unknown;
+        classCount: number;
       }[]
     >`
       SELECT a.id AS "assessmentId", a.title, a.type::text AS type, a."dueDate" AS "dueDate", a."courseId" AS "courseId",
              mine.score / a."maxScore" * 100 AS percent, mine.status::text AS status,
-             (SELECT AVG(g2.score / a."maxScore" * 100) FROM grades g2
-               WHERE g2."assessmentId" = a.id AND g2.score IS NOT NULL) AS "classAvg"
+             peers.avg AS "classAvg", peers.n AS "classCount"
       FROM assessments a
       JOIN grades mine ON mine."assessmentId" = a.id AND mine."studentId" = ${studentId}::uuid
+      CROSS JOIN LATERAL (
+        SELECT AVG(g2.score / a."maxScore" * 100) AS avg, COUNT(*)::int AS n
+        FROM grades g2
+        WHERE g2."assessmentId" = a.id AND g2.score IS NOT NULL
+      ) peers
       WHERE a."courseId" = ANY(${courseIds}::uuid[])
       ORDER BY a."dueDate"`,
     prisma.$queryRaw<{ period: Date; attended: number; counted: number }[]>`
@@ -394,7 +406,7 @@ export async function studentProgress(user: AuthUser, studentId: string) {
       courseId: t.courseId,
       courseCode: codeById.get(t.courseId) ?? '',
       percent: pct(t.percent),
-      classAverage: pct(t.classAvg),
+      classAverage: classAverageFor(user, pct(t.classAvg), t.classCount),
       status: t.status,
     })),
     attendanceWeekly: attendanceWeekly.map((w) => ({

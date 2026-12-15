@@ -184,7 +184,9 @@ describe('Early warning engine (persisted)', () => {
     expect(alert.previousLevel).toBe(null);
   });
 
-  it('removes alerts for students who dropped the course', async () => {
+  // Before: a full recalculation deleted the dropped student's alert row (note included).
+  // Now the alert stops counting as soon as the drop commits and the row is kept as history.
+  it('removes alerts for students who dropped the course from every list and count', async () => {
     await seedCourseA(w);
     const teacher = await loginAs(w.teacherA.email);
     await teacher.post('/api/v1/risk-alerts/recalculate').send({});
@@ -192,8 +194,18 @@ describe('Early warning engine (persisted)', () => {
       where: { studentId: w.studentA.id, courseId: w.courseA.id },
     });
     await teacher.patch(`/api/v1/enrollments/${enrollment.id}`).send({ status: 'DROPPED' });
+
+    const alerts = await teacher.get('/api/v1/risk-alerts');
+    expect(alerts.body.data.map((a: { student: { id: string } }) => a.student.id)).not.toContain(
+      w.studentA.id,
+    );
+    const overview = await teacher.get('/api/v1/analytics/overview');
+    expect(overview.body.data.riskDistribution).toEqual({ LOW: 1, MEDIUM: 0, HIGH: 0 });
+
     await teacher.post('/api/v1/risk-alerts/recalculate').send({});
-    expect(await prisma.riskAlert.count({ where: { studentId: w.studentA.id } })).toBe(0);
+    expect((await teacher.get('/api/v1/risk-alerts')).body.data).toHaveLength(1);
+    // History is kept, not deleted.
+    expect(await prisma.riskAlert.count({ where: { studentId: w.studentA.id } })).toBe(1);
   });
 
   it('a student can read their own risk explanation but not alerts lists', async () => {
@@ -301,7 +313,12 @@ describe('Analytics API', () => {
       averageScore: 65,
       riskLevel: 'HIGH',
     });
-    expect(res.body.data.timeline[0]).toMatchObject({ percent: 85, classAverage: 87.5 });
+    // Two scores: a class average would give the classmate's away, so the student gets none
+    // (student-disclosure.test.ts covers the threshold); staff see it.
+    expect(res.body.data.timeline[0]).toMatchObject({ percent: 85, classAverage: null });
+    const teacher = await loginAs(w.teacherA.email);
+    const staff = await teacher.get(`/api/v1/analytics/students/${w.studentA.id}/progress`);
+    expect(staff.body.data.timeline[0]).toMatchObject({ percent: 85, classAverage: 87.5 });
     expect((await student.get(`/api/v1/analytics/students/${w.studentB.id}/progress`)).status).toBe(
       404,
     );

@@ -5,7 +5,8 @@
   "description": "Full-stack learning analytics platform with RBAC, analytics dashboards and an explainable early-warning engine.",
   "workspaces": [
     "server",
-    "web"
+    "web",
+    "e2e"
   ],
   "engines": {
     "node": ">=20.19"
@@ -15,8 +16,9 @@
     "db:local": "npm run db:local --workspace server",
     "build": "npm run build --workspace server && npm run build --workspace web",
     "test": "npm run test --workspace server && npm run test --workspace web",
-    "lint": "npm run lint --workspace server && npm run lint --workspace web",
-    "typecheck": "npm run typecheck --workspace server && npm run typecheck --workspace web",
+    "test:e2e": "npm run test --workspace e2e",
+    "lint": "npm run lint --workspace server && npm run lint --workspace web && npm run lint --workspace e2e",
+    "typecheck": "npm run typecheck --workspace server && npm run typecheck --workspace web && npm run typecheck --workspace e2e",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "start": "npm run db:deploy -w server && node server/dist/server.js",

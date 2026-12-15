@@ -31,6 +31,15 @@ export interface SessionUser {
   studentId: string | null;
   /** Signed in with a temporary password: must set their own before anything else. */
   mustChangePassword: boolean;
+  /** Public demo restrictions the server enforces (see the server's demo.service). */
+  demo?: DemoInfo;
+}
+
+export interface DemoInfo {
+  /** The server runs as the public demo (DEMO_MODE). */
+  enabled: boolean;
+  /** This is a shared demo account: its password and sessions are locked. */
+  protectedAccount: boolean;
 }
 
 export interface StudentListItem {
@@ -95,7 +104,8 @@ export interface Course {
     department: string | null;
     firstName: string;
     lastName: string;
-    email: string;
+    /** Staff only: it is the teacher's sign-in name. */
+    email?: string;
   };
   studentCount: number;
   assessmentCount: number;
@@ -121,7 +131,9 @@ export interface Assessment {
   maxScore: number;
   weight: number;
   dueDate: string;
-  gradedCount: number;
+  /** Staff only. */
+  gradedCount?: number;
+  /** For a student, null until at least 5 scores are graded (no classmate can be singled out). */
   averagePercent: number | null;
 }
 
@@ -182,19 +194,29 @@ export interface RiskFactor {
   suggestion: string;
 }
 
-export interface RiskAlert {
+/**
+ * What a student receives for their own alerts: the explanation only. `suggestion`
+ * on each factor is advice written for the student, not the staff action.
+ */
+export interface StudentRiskAlert {
   id: string;
   level: RiskLevel;
   previousLevel: RiskLevel | null;
   score: number;
   factors: RiskFactor[];
+  computedAt: string;
+  course: { id: string; code: string; name: string };
+}
+
+/** The full alert staff work with: intervention status, private note, raw metrics. */
+export interface RiskAlert extends StudentRiskAlert {
   metrics: Record<string, unknown>;
   status: AlertStatus;
-  computedAt: string;
   acknowledgedAt: string | null;
   note: string | null;
   student: StudentRef & { gradeLevel: number };
-  course: { id: string; code: string; name: string };
+  /** Not ACTIVE only for history (GET /risk-alerts?includeInactive=true). */
+  enrollment?: { status: EnrollmentStatus };
 }
 
 export type LevelCounts = Record<RiskLevel, number>;
@@ -272,6 +294,7 @@ export interface StudentProgress {
     courseId: string;
     courseCode: string;
     percent: number | null;
+    /** For a student, null until at least 5 scores are graded (no classmate can be singled out). */
     classAverage: number | null;
     status: GradeStatus;
   }[];
@@ -290,13 +313,16 @@ export interface AdminUser {
   createdAt: string;
   teacherProfile: { id: string; department: string | null; title: string | null } | null;
   studentProfile: { id: string; studentNumber: string } | null;
+  /** A shared public-demo account, which cannot be disabled. */
+  demoProtected?: boolean;
 }
 
 export interface School {
   id: string;
   name: string;
   timezone: string;
-  counts: { students: number; teachers: number; courses: number };
+  /** Staff only. */
+  counts?: { students: number; teachers: number; courses: number };
 }
 
 export interface TierRule {

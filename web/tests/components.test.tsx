@@ -11,7 +11,7 @@ import { QueryState, RiskBadge } from '../src/components/ui';
 import { AuthProvider } from '../src/hooks/useAuth';
 import { LoginPage } from '../src/pages/AuthPages';
 import { ApiError } from '../src/services/http';
-import type { RiskAlert, SessionUser } from '../src/types/api';
+import type { RiskAlert, SessionUser, StudentRiskAlert } from '../src/types/api';
 
 const json = (status: number, body: unknown) =>
   Promise.resolve(
@@ -145,9 +145,20 @@ describe('RiskExplanation', () => {
     expect(screen.getByText(/was medium/)).toBeInTheDocument();
   });
   it('shows student-friendly tips instead of staff actions for students', () => {
-    render(<RiskExplanation alert={alert} audience="student" />);
+    // The student API response: no note/status/metrics, and the factor's suggestion is the student tip.
+    const studentAlert: StudentRiskAlert = {
+      id: alert.id,
+      level: alert.level,
+      previousLevel: alert.previousLevel,
+      score: alert.score,
+      computedAt: alert.computedAt,
+      course: alert.course,
+      factors: [{ ...alert.factors[0]!, suggestion: 'Attending every class helps.' }],
+    };
+    render(<RiskExplanation alert={studentAlert} audience="student" />);
     expect(screen.queryByText(/Suggested action/)).not.toBeInTheDocument();
     expect(screen.getByText(/Tip:/)).toBeInTheDocument();
+    expect(screen.getByText('Tip: Attending every class helps.')).toBeInTheDocument();
   });
 });
 

@@ -199,8 +199,9 @@ model Enrollment {
   enrolledAt DateTime         @default(now())
   updatedAt  DateTime         @updatedAt
 
-  student StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  course  Course         @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  student   StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  course    Course         @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  riskAlert RiskAlert?
 
   @@unique([studentId, courseId])
   @@index([courseId, status])
@@ -288,6 +289,10 @@ model Attendance {
 
 /// Current risk evaluation for one student in one course. Recalculation
 /// upserts this row, so there is exactly one alert per enrollment.
+///
+/// The alert belongs to its enrollment (composite foreign key). It counts only
+/// while that enrollment and the student are ACTIVE (services/risk-scope.ts);
+/// a dropped enrollment keeps its alert, note included, as history.
 model RiskAlert {
   id               String      @id @default(uuid()) @db.Uuid
   studentId        String      @db.Uuid
@@ -306,8 +311,9 @@ model RiskAlert {
   acknowledgedById String?     @db.Uuid
   note             String?
 
-  student StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  course  Course         @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  student    StudentProfile @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  course     Course         @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  enrollment Enrollment     @relation(fields: [studentId, courseId], references: [studentId, courseId], onDelete: Cascade)
 
   @@unique([studentId, courseId])
   @@index([courseId, level])

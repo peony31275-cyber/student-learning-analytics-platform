@@ -5,6 +5,9 @@ import { badRequest, conflict, forbidden } from '../utils/errors.js';
 import { type Pagination, buildPage, toSkipTake } from '../utils/pagination.js';
 import type { CreateCourseInput, UpdateCourseInput } from '../validators/resource.validators.js';
 import { assertCourseAccess, courseScope } from './access.service.js';
+import { demoDeleteRefused, isDemoMode } from './demo.service.js';
+import { currentAlert } from './risk-scope.js';
+import { courseTeacherFor } from './student-views.js';
 
 const courseSelect = {
   id: true,
@@ -26,10 +29,10 @@ const courseSelect = {
 
 type CourseRow = Prisma.CourseGetPayload<{ select: typeof courseSelect }>;
 
-function toCourseDto({ _count, teacher, ...c }: CourseRow) {
+function toCourseDto(user: AuthUser, { _count, teacher, ...c }: CourseRow) {
   return {
     ...c,
-    teacher: { id: teacher.id, department: teacher.department, ...teacher.user },
+    teacher: courseTeacherFor(user, teacher),
     studentCount: _count.enrollments,
     assessmentCount: _count.assessments,
   };
@@ -63,12 +66,17 @@ export async function listCourses(
     }),
     prisma.course.count({ where }),
   ]);
-  return buildPage(rows.map(toCourseDto), total, q);
+  return buildPage(
+    rows.map((row) => toCourseDto(user, row)),
+    total,
+    q,
+  );
 }
 
 export async function getCourse(user: AuthUser, id: string) {
   await assertCourseAccess(prisma, user, id);
   return toCourseDto(
+    user,
     await prisma.course.findUniqueOrThrow({ where: { id }, select: courseSelect }),
   );
 }
@@ -111,7 +119,7 @@ export async function createCourse(user: AuthUser, input: CreateCourseInput) {
     },
     select: courseSelect,
   });
-  return toCourseDto(course);
+  return toCourseDto(user, course);
 }
 
 export async function updateCourse(user: AuthUser, id: string, input: UpdateCourseInput) {
@@ -137,11 +145,19 @@ export async function updateCourse(user: AuthUser, id: string, input: UpdateCour
     data: { ...input, teacherId },
     select: courseSelect,
   });
-  return toCourseDto(course);
+  return toCourseDto(user, course);
 }
 
 export async function deleteCourse(user: AuthUser, id: string) {
   await assertCourseAccess(prisma, user, id, { manage: true });
+  if (isDemoMode()) {
+    // One conditional statement, so data recorded meanwhile cannot slip through a check-then-delete.
+    const { count } = await prisma.course.deleteMany({
+      where: { id, enrollments: { none: {} }, assessments: { none: {} }, attendance: { none: {} } },
+    });
+    if (count === 0) throw demoDeleteRefused('course');
+    return;
+  }
   // Cascades to enrollments, assessments, grades, attendance and alerts (FK ON DELETE CASCADE).
   await prisma.course.delete({ where: { id } });
 }
@@ -167,8 +183,9 @@ export async function getRoster(user: AuthUser, courseId: string) {
     },
     orderBy: [{ student: { lastName: 'asc' } }, { student: { firstName: 'asc' } }],
   });
+  // A dropped student's alert is history: it is not shown as their current risk.
   const alerts = await prisma.riskAlert.findMany({
-    where: { courseId },
+    where: { courseId, ...currentAlert },
     select: { studentId: true, level: true, score: true },
   });
   const byStudent = new Map(alerts.map((a) => [a.studentId, a]));

@@ -15,6 +15,7 @@ import {
   fmtDate,
   fmtPct,
 } from '../components/ui';
+import { useAuth } from '../hooks/useAuth';
 import { useDebounced } from '../hooks/useDebounced';
 import { api, qk } from '../services/api';
 import { errorMessage } from '../services/http';
@@ -442,17 +443,30 @@ function GradebookEditor({
   onSaved: () => void;
   onDelete: () => void;
 }) {
+  const { user } = useAuth();
   const book = useQuery({
     queryKey: qk.gradebook(assessmentId),
     queryFn: () => api.assessments.gradebook(assessmentId),
   });
   const [result, setResult] = useState<{ id: string; text: string } | null>(null);
+  // The public demo only deletes assessments without grades (the server has the final say).
+  const keepGrades =
+    user?.demo?.enabled === true && (book.data?.rows.some((r) => r.gradeId !== null) ?? false);
   return (
     <Card
       title={`Gradebook · ${title}`}
       subtitle={book.data && `Max score ${book.data.maxScore}`}
       actions={
-        <button className="btn btn-sm btn-danger" onClick={onDelete}>
+        <button
+          className="btn btn-sm btn-danger"
+          onClick={onDelete}
+          disabled={keepGrades}
+          title={
+            keepGrades
+              ? 'In the public demo only assessments without grades can be deleted'
+              : undefined
+          }
+        >
           Delete
         </button>
       }

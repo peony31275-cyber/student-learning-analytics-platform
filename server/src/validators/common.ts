@@ -28,9 +28,17 @@ export const searchTerm = z
   .optional()
   .transform((s) => (s ? s : undefined));
 
-/** ISO date (YYYY-MM-DD) parsed to a UTC midnight Date. */
+const utcMidnight = (s: string) => new Date(`${s}T00:00:00.000Z`);
+
+/**
+ * ISO date (YYYY-MM-DD) parsed to a UTC midnight Date. The round trip rejects
+ * calendar dates that do not exist: JavaScript would turn 2026-02-30 into March 2.
+ */
 export const isoDate = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'Must be a date in YYYY-MM-DD format')
-  .transform((s) => new Date(`${s}T00:00:00.000Z`))
-  .refine((d) => !Number.isNaN(d.getTime()), 'Invalid date');
+  .refine((s) => {
+    const d = utcMidnight(s);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+  }, 'Invalid date')
+  .transform(utcMidnight);

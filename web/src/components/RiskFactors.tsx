@@ -1,14 +1,18 @@
-import type { RiskAlert } from '../types/api';
+import type { StudentRiskAlert } from '../types/api';
 import { RULE_LABEL } from '../charts/charts';
 import { RiskBadge, fmtDate } from './ui';
 
-/** Explains a risk score: each factor shows the observed value, the threshold and the points it added. */
+/**
+ * Explains a risk score: each factor shows the observed value, the threshold and the points it added.
+ * Staff see the server's suggested action; students see the tip the server wrote for them
+ * (the API never sends a student the staff suggestion).
+ */
 export function RiskExplanation({
   alert,
   audience = 'staff',
   showHeader = true,
 }: {
-  alert: RiskAlert;
+  alert: StudentRiskAlert;
   audience?: 'staff' | 'student';
   showHeader?: boolean;
 }) {
@@ -42,7 +46,7 @@ export function RiskExplanation({
             {audience === 'staff' ? (
               <span className="subtle">Suggested action: {f.suggestion}</span>
             ) : (
-              <span className="subtle">Tip: {STUDENT_TIPS[f.rule]}</span>
+              <span className="subtle">Tip: {f.suggestion}</span>
             )}
           </div>
         ))
@@ -50,13 +54,3 @@ export function RiskExplanation({
     </div>
   );
 }
-
-const STUDENT_TIPS: Record<string, string> = {
-  recentPerformance:
-    'Review feedback on your last few assessments and bring questions to office hours.',
-  decliningTrend:
-    'Your recent scores are lower than earlier in the term; talk to your teacher about what changed.',
-  attendance: 'Attending every class is one of the strongest predictors of good results.',
-  completion:
-    'Ask your teacher whether missing work can still be submitted, and set reminders for deadlines.',
-};

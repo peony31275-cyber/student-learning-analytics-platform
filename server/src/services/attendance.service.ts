@@ -4,6 +4,7 @@ import { badRequest } from '../utils/errors.js';
 import type { BulkAttendanceInput } from '../validators/resource.validators.js';
 import { assertCourseAccess, assertStudentAccess, courseScope } from './access.service.js';
 import { onPerformanceDataChanged } from './risk.service.js';
+import { attendanceSelectFor } from './student-views.js';
 
 /** Roster for one class meeting, with the recorded status (or null if not taken yet). */
 export async function getCourseAttendance(user: AuthUser, courseId: string, date: Date) {
@@ -113,13 +114,8 @@ export async function getStudentAttendance(
       ...(q.courseId && { courseId: q.courseId }),
       ...((q.from || q.to) && { date: { gte: q.from, lte: q.to } }),
     },
-    select: {
-      id: true,
-      date: true,
-      status: true,
-      note: true,
-      course: { select: { id: true, code: true, name: true } },
-    },
+    // Staff notes stay with staff: a student's query does not select them.
+    select: attendanceSelectFor(user),
     orderBy: { date: 'desc' },
   });
   return records.map((r) => ({ ...r, date: r.date.toISOString().slice(0, 10) }));

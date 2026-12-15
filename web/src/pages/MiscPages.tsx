@@ -11,6 +11,8 @@ export function AccountPage() {
   const signOut = useSignOut();
   const navigate = useNavigate();
   const [form, setForm] = useState({ currentPassword: '', newPassword: '' });
+  // Shared demo logins are published, so the server refuses to change their password.
+  const locked = user?.demo?.protectedAccount === true;
   const change = useMutation({
     mutationFn: () => api.auth.changePassword(form.currentPassword, form.newPassword),
     onSuccess: () => {
@@ -38,6 +40,12 @@ export function AccountPage() {
               change.mutate();
             }}
           >
+            {locked && (
+              <div className="alert-box info">
+                This is a shared demo account, so its password cannot be changed in the public demo.
+                Everything else works as usual.
+              </div>
+            )}
             <FormError error={change.error} />
             <Field label="Current password" htmlFor="cp">
               <input
@@ -45,6 +53,7 @@ export function AccountPage() {
                 type="password"
                 autoComplete="current-password"
                 className="input"
+                disabled={locked}
                 value={form.currentPassword}
                 onChange={(e) => setForm({ ...form, currentPassword: e.target.value })}
               />
@@ -55,6 +64,7 @@ export function AccountPage() {
                 type="password"
                 autoComplete="new-password"
                 className="input"
+                disabled={locked}
                 value={form.newPassword}
                 onChange={(e) => setForm({ ...form, newPassword: e.target.value })}
               />
@@ -62,7 +72,7 @@ export function AccountPage() {
             <div className="row" style={{ justifyContent: 'flex-end' }}>
               <button
                 className="btn btn-primary"
-                disabled={change.isPending || !form.currentPassword || !form.newPassword}
+                disabled={locked || change.isPending || !form.currentPassword || !form.newPassword}
               >
                 Update password
               </button>

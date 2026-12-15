@@ -4,6 +4,7 @@ import type { AuthUser } from '../types/auth.js';
 import { conflict, notFound } from '../utils/errors.js';
 import { type Pagination, buildPage, toSkipTake } from '../utils/pagination.js';
 import { assertCourseAccess, assertStudentAccess, courseScope } from './access.service.js';
+import { onPerformanceDataChanged } from './risk.service.js';
 
 const enrollmentSelect = {
   id: true,
@@ -64,15 +65,32 @@ export async function enroll(user: AuthUser, studentId: string, courseId: string
         select: enrollmentSelect,
       })
     : await prisma.enrollment.create({ data: { studentId, courseId }, select: enrollmentSelect });
+  // Score the (re)enrolled student now, so the course looks as a full recalculation would.
+  await onPerformanceDataChanged(courseId, [studentId]);
   return { enrollment, reactivated: Boolean(existing) };
 }
 
+/**
+ * Changes an enrollment's status. Dropping or completing needs no risk work: the
+ * alert stops counting at once (risk-scope.ts). Reactivating re-scores it.
+ */
 export async function updateEnrollment(user: AuthUser, id: string, status: EnrollmentStatus) {
   const enrollment = await prisma.enrollment.findFirst({
     where: { id, course: courseScope(user) },
-    select: { courseId: true },
+    select: { courseId: true, studentId: true, student: { select: { status: true } } },
   });
   if (!enrollment) throw notFound('Enrollment');
   await assertCourseAccess(prisma, user, enrollment.courseId, { manage: true });
-  return prisma.enrollment.update({ where: { id }, data: { status }, select: enrollmentSelect });
+  // Same rule as enroll(): reactivating must not bypass it.
+  if (status === 'ACTIVE' && enrollment.student.status !== 'ACTIVE') {
+    throw conflict('Only active students can be enrolled');
+  }
+  const updated = await prisma.enrollment.update({
+    where: { id },
+    data: { status },
+    select: enrollmentSelect,
+  });
+  if (status === 'ACTIVE')
+    await onPerformanceDataChanged(enrollment.courseId, [enrollment.studentId]);
+  return updated;
 }

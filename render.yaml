@@ -24,6 +24,14 @@ services:
       # (The development-only "dev-link" mode is refused when NODE_ENV=production.)
       - key: INVITE_DELIVERY
         value: disabled
+      # Public demo protection (docs/DEPLOYMENT.md). Set in the dashboard, not synced from
+      # this file, so a push never switches it on or off by itself:
+      #   DEMO_MODE=true
+      #   DEMO_PROTECTED_EMAILS=<comma-separated published demo logins>
+      - key: DEMO_MODE
+        sync: false
+      - key: DEMO_PROTECTED_EMAILS
+        sync: false
       - key: CORS_ORIGINS
         sync: false
       - key: DATABASE_URL
