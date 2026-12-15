@@ -313,7 +313,12 @@ describe('Analytics API', () => {
       averageScore: 65,
       riskLevel: 'HIGH',
     });
-    expect(res.body.data.timeline[0]).toMatchObject({ percent: 85, classAverage: 87.5 });
+    // Two scores: a class average would give the classmate's away, so the student gets none
+    // (student-disclosure.test.ts covers the threshold); staff see it.
+    expect(res.body.data.timeline[0]).toMatchObject({ percent: 85, classAverage: null });
+    const teacher = await loginAs(w.teacherA.email);
+    const staff = await teacher.get(`/api/v1/analytics/students/${w.studentA.id}/progress`);
+    expect(staff.body.data.timeline[0]).toMatchObject({ percent: 85, classAverage: 87.5 });
     expect((await student.get(`/api/v1/analytics/students/${w.studentB.id}/progress`)).status).toBe(
       404,
     );

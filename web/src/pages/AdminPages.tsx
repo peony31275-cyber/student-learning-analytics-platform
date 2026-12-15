@@ -329,10 +329,12 @@ function SchoolForm({ school: s, readOnly }: { school: School; readOnly: boolean
         </Field>
       </div>
       <div className="row">
-        <span className="subtle">
-          {s.counts.students} active students · {s.counts.teachers} teachers · {s.counts.courses}{' '}
-          courses
-        </span>
+        {s.counts && (
+          <span className="subtle">
+            {s.counts.students} active students · {s.counts.teachers} teachers · {s.counts.courses}{' '}
+            courses
+          </span>
+        )}
         <span className="spacer" />
         <button className="btn btn-primary" disabled={readOnly || save.isPending}>
           Save

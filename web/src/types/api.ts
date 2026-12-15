@@ -104,7 +104,8 @@ export interface Course {
     department: string | null;
     firstName: string;
     lastName: string;
-    email: string;
+    /** Staff only: it is the teacher's sign-in name. */
+    email?: string;
   };
   studentCount: number;
   assessmentCount: number;
@@ -130,7 +131,9 @@ export interface Assessment {
   maxScore: number;
   weight: number;
   dueDate: string;
-  gradedCount: number;
+  /** Staff only. */
+  gradedCount?: number;
+  /** For a student, null until at least 5 scores are graded (no classmate can be singled out). */
   averagePercent: number | null;
 }
 
@@ -291,6 +294,7 @@ export interface StudentProgress {
     courseId: string;
     courseCode: string;
     percent: number | null;
+    /** For a student, null until at least 5 scores are graded (no classmate can be singled out). */
     classAverage: number | null;
     status: GradeStatus;
   }[];
@@ -317,7 +321,8 @@ export interface School {
   id: string;
   name: string;
   timezone: string;
-  counts: { students: number; teachers: number; courses: number };
+  /** Staff only. */
+  counts?: { students: number; teachers: number; courses: number };
 }
 
 export interface TierRule {

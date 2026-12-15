@@ -27,4 +27,23 @@ test('a student sees their own progress with tips, not staff actions', async ({ 
     expect(alert).not.toHaveProperty('status');
     expect(alert).not.toHaveProperty('metrics');
   }
+
+  // Seeded classes pool far more than five scores, so the class-average line stays.
+  const progress = await page.request.get(`/api/v1/analytics/students/${studentId}/progress`);
+  const { timeline } = (await progress.json()).data as {
+    timeline: { classAverage: number | null }[];
+  };
+  expect(timeline.length).toBeGreaterThan(0);
+  expect(timeline.every((t) => t.classAverage !== null)).toBe(true);
+
+  // Teachers' sign-in emails and attendance notes stay with staff.
+  const courses = (await (await page.request.get('/api/v1/courses')).json()).data as {
+    teacher: Record<string, unknown>;
+  }[];
+  expect(courses.length).toBeGreaterThan(0);
+  for (const course of courses) expect(course.teacher).not.toHaveProperty('email');
+  const attendance = await page.request.get(`/api/v1/students/${studentId}/attendance`);
+  const marks = (await attendance.json()).data as Record<string, unknown>[];
+  expect(marks.length).toBeGreaterThan(0);
+  for (const mark of marks) expect(mark).not.toHaveProperty('note');
 });

@@ -18,6 +18,7 @@ import type { AuthUser } from '../types/auth.js';
 import { round } from '../utils/number.js';
 import { assertStudentAccess, courseScope } from './access.service.js';
 import { currentAlert } from './risk-scope.js';
+import { classAverageFor } from './student-views.js';
 
 export interface AnalyticsFilter {
   courseId?: string;
@@ -354,14 +355,19 @@ export async function studentProgress(user: AuthUser, studentId: string) {
         percent: unknown;
         status: string;
         classAvg: unknown;
+        classCount: number;
       }[]
     >`
       SELECT a.id AS "assessmentId", a.title, a.type::text AS type, a."dueDate" AS "dueDate", a."courseId" AS "courseId",
              mine.score / a."maxScore" * 100 AS percent, mine.status::text AS status,
-             (SELECT AVG(g2.score / a."maxScore" * 100) FROM grades g2
-               WHERE g2."assessmentId" = a.id AND g2.score IS NOT NULL) AS "classAvg"
+             peers.avg AS "classAvg", peers.n AS "classCount"
       FROM assessments a
       JOIN grades mine ON mine."assessmentId" = a.id AND mine."studentId" = ${studentId}::uuid
+      CROSS JOIN LATERAL (
+        SELECT AVG(g2.score / a."maxScore" * 100) AS avg, COUNT(*)::int AS n
+        FROM grades g2
+        WHERE g2."assessmentId" = a.id AND g2.score IS NOT NULL
+      ) peers
       WHERE a."courseId" = ANY(${courseIds}::uuid[])
       ORDER BY a."dueDate"`,
     prisma.$queryRaw<{ period: Date; attended: number; counted: number }[]>`
@@ -400,7 +406,7 @@ export async function studentProgress(user: AuthUser, studentId: string) {
       courseId: t.courseId,
       courseCode: codeById.get(t.courseId) ?? '',
       percent: pct(t.percent),
-      classAverage: pct(t.classAvg),
+      classAverage: classAverageFor(user, pct(t.classAvg), t.classCount),
       status: t.status,
     })),
     attendanceWeekly: attendanceWeekly.map((w) => ({

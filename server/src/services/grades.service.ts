@@ -12,6 +12,7 @@ import {
 } from './access.service.js';
 import { demoDeleteRefused, isDemoMode } from './demo.service.js';
 import { onPerformanceDataChanged } from './risk.service.js';
+import { classAverageFor, showsGradedCount } from './student-views.js';
 
 const pct = (score: number | null, max: number) =>
   score === null ? null : round((score / max) * 100);
@@ -35,6 +36,8 @@ export async function listAssessments(user: AuthUser, courseId: string) {
   return assessments.map((a) => {
     const s = byId.get(a.id);
     const max = Number(a.maxScore);
+    const gradedCount = s?._count._all ?? 0;
+    const average = s?._avg.score != null ? pct(Number(s._avg.score), max) : null;
     return {
       id: a.id,
       courseId: a.courseId,
@@ -43,8 +46,10 @@ export async function listAssessments(user: AuthUser, courseId: string) {
       maxScore: max,
       weight: Number(a.weight),
       dueDate: a.dueDate,
-      gradedCount: s?._count._all ?? 0,
-      averagePercent: s?._avg.score != null ? pct(Number(s._avg.score), max) : null,
+      // With the count, two readings of the average taken while a teacher grades
+      // would reveal the scores entered in between; students get the average only.
+      ...(showsGradedCount(user) && { gradedCount }),
+      averagePercent: classAverageFor(user, average, gradedCount),
     };
   });
 }

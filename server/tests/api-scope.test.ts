@@ -114,9 +114,9 @@ describe('API scope and coverage', () => {
   });
 
   describe('school profile', () => {
-    it('every role reads its own school only', async () => {
+    it('every role reads its own school only (head counts for staff)', async () => {
       const teacher = s.teacherA;
-      for (const agent of [admin, teacher, student]) {
+      for (const agent of [admin, teacher]) {
         const res = await agent.get('/api/v1/school');
         expect(res.status).toBe(200);
         expect(res.body.data).toMatchObject({
@@ -125,6 +125,10 @@ describe('API scope and coverage', () => {
           counts: { students: 2, teachers: 2, courses: 2 },
         });
       }
+      const mine = await student.get('/api/v1/school');
+      expect(mine.status).toBe(200);
+      expect(mine.body.data).toMatchObject({ id: w.school.id, name: 'Test School' });
+      expect(mine.body.data).not.toHaveProperty('counts');
       const other = await otherAdmin.get('/api/v1/school');
       expect(other.body.data).toMatchObject({
         id: w.otherSchool.id,

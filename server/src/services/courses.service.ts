@@ -7,6 +7,7 @@ import type { CreateCourseInput, UpdateCourseInput } from '../validators/resourc
 import { assertCourseAccess, courseScope } from './access.service.js';
 import { demoDeleteRefused, isDemoMode } from './demo.service.js';
 import { currentAlert } from './risk-scope.js';
+import { courseTeacherFor } from './student-views.js';
 
 const courseSelect = {
   id: true,
@@ -28,10 +29,10 @@ const courseSelect = {
 
 type CourseRow = Prisma.CourseGetPayload<{ select: typeof courseSelect }>;
 
-function toCourseDto({ _count, teacher, ...c }: CourseRow) {
+function toCourseDto(user: AuthUser, { _count, teacher, ...c }: CourseRow) {
   return {
     ...c,
-    teacher: { id: teacher.id, department: teacher.department, ...teacher.user },
+    teacher: courseTeacherFor(user, teacher),
     studentCount: _count.enrollments,
     assessmentCount: _count.assessments,
   };
@@ -65,12 +66,17 @@ export async function listCourses(
     }),
     prisma.course.count({ where }),
   ]);
-  return buildPage(rows.map(toCourseDto), total, q);
+  return buildPage(
+    rows.map((row) => toCourseDto(user, row)),
+    total,
+    q,
+  );
 }
 
 export async function getCourse(user: AuthUser, id: string) {
   await assertCourseAccess(prisma, user, id);
   return toCourseDto(
+    user,
     await prisma.course.findUniqueOrThrow({ where: { id }, select: courseSelect }),
   );
 }
@@ -113,7 +119,7 @@ export async function createCourse(user: AuthUser, input: CreateCourseInput) {
     },
     select: courseSelect,
   });
-  return toCourseDto(course);
+  return toCourseDto(user, course);
 }
 
 export async function updateCourse(user: AuthUser, id: string, input: UpdateCourseInput) {
@@ -139,7 +145,7 @@ export async function updateCourse(user: AuthUser, id: string, input: UpdateCour
     data: { ...input, teacherId },
     select: courseSelect,
   });
-  return toCourseDto(course);
+  return toCourseDto(user, course);
 }
 
 export async function deleteCourse(user: AuthUser, id: string) {
